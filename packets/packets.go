@@ -132,6 +132,7 @@ type Packet struct {
 	Created         int64         // unix timestamp indicating time packet was created/received on the server
 	Expiry          int64         // unix timestamp indicating when the packet will expire and should be deleted
 	Mods            Mods          // internal broker control values for controlling certain mqtt v5 compliance
+	Chk             Chk           // verifiable properties
 	PacketID        uint16        // packet id for the packet (publish, qos, etc)
 	ProtocolVersion byte          // protocol version of the client the packet belongs to
 	SessionPresent  bool          // session existed for connack
@@ -147,11 +148,31 @@ type Mods struct {
 	AllowResponseInfo   bool   // if response info is disallowed
 }
 
+// Chk specifies certain values required for verifiable broker functioning.
+type Chk struct {
+	Clocks map[string]uint64 // Vector clock map of all publishers
+	Client ChkClient
+}
+
+// SecretKey *blst.SecretKey // the private key of the client
+// PublicKey *blst.P2Affine  // the public key of the client
+// TODO: the receiver has to check whether the msg == public key
+// sig := SignPayload(pk.Chk.Client.SecretKey, pk.Chk.Client.PublicKey.Compress())
+
+// Chk specifies certain values required for verifiable broker functioning, specific to the client.
+type ChkClient struct {
+	PublicKey []byte // the public key of the client
+	Clock     int64  // the vector clock
+	ChkFlag   bool   // if true, validate PubSubChk // TODO
+}
+
 // ConnectParams contains packet values which are specifically related to connect packets.
 type ConnectParams struct {
 	WillProperties   Properties `json:"willProperties"` // -
 	Password         []byte     `json:"password"`       // -
 	Username         []byte     `json:"username"`       // -
+	PublicKey        []byte     `json:"publickey"`      // -
+	Signature        []byte     `json:"signature"`      // -
 	ProtocolName     []byte     `json:"protocolName"`   // -
 	WillPayload      []byte     `json:"willPayload"`    // -
 	ClientIdentifier string     `json:"clientId"`       // -
@@ -163,6 +184,7 @@ type ConnectParams struct {
 	WillFlag         bool       `json:"willFlag"`       // -
 	WillRetain       bool       `json:"willRetain"`     // -
 	Clean            bool       `json:"clean"`          // CleanSession in v3.1.1, CleanStart in v5
+	ChkFlag          bool       `json:"chkFlag"`        // -
 }
 
 // Subscriptions is a slice of Subscription.
@@ -194,6 +216,13 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 		Mods: Mods{
 			MaxSize: pk.Mods.MaxSize,
 		},
+		Chk: Chk{
+			Clocks: make(map[string]uint64, len(pk.Chk.Clocks)),
+			Client: ChkClient{
+				PublicKey: pk.Chk.Client.PublicKey,
+				Clock:     pk.Chk.Client.Clock,
+			},
+		},
 		ReservedBit:     pk.ReservedBit,
 		ProtocolVersion: pk.ProtocolVersion,
 		Connect: ConnectParams{
@@ -205,6 +234,7 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 			WillRetain:       pk.Connect.WillRetain,
 			WillProperties:   pk.Connect.WillProperties.Copy(allowTransfer),
 			Clean:            pk.Connect.Clean,
+			ChkFlag:          pk.Connect.ChkFlag,
 		},
 		TopicName:      pk.TopicName,
 		Properties:     pk.Properties.Copy(allowTransfer),
@@ -236,6 +266,13 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 
 	if len(pk.Connect.WillPayload) > 0 {
 		p.Connect.WillPayload = append([]byte{}, pk.Connect.WillPayload...)
+	}
+
+	if pk.Chk.Client.ChkFlag {
+		p.Connect.ChkFlag = true
+		for key, value := range pk.Chk.Clocks {
+			p.Chk.Clocks[key] = value
+		}
 	}
 
 	if len(pk.Payload) > 0 {
@@ -312,7 +349,7 @@ func (pk *Packet) ConnectEncode(buf *bytes.Buffer) error {
 			encodeBool(pk.Connect.WillRetain)<<5 |
 			encodeBool(pk.Connect.PasswordFlag)<<6 |
 			encodeBool(pk.Connect.UsernameFlag)<<7 |
-			0, // [MQTT-2.1.3-1]
+			encodeBool(pk.Connect.UsernameFlag)<<8, // Chk
 	)
 
 	nb.Write(encodeUint16(pk.Connect.Keepalive))
@@ -344,6 +381,11 @@ func (pk *Packet) ConnectEncode(buf *bytes.Buffer) error {
 
 	if pk.Connect.PasswordFlag {
 		nb.Write(encodeBytes(pk.Connect.Password))
+	}
+
+	if pk.Connect.ChkFlag {
+		nb.Write(encodeBytes(pk.Connect.PublicKey))
+		nb.Write(encodeBytes(pk.Connect.Signature))
 	}
 
 	pk.FixedHeader.Remaining = nb.Len()
@@ -380,6 +422,7 @@ func (pk *Packet) ConnectDecode(buf []byte) error {
 	pk.Connect.WillRetain = 1&(flags>>5) > 0
 	pk.Connect.PasswordFlag = 1&(flags>>6) > 0
 	pk.Connect.UsernameFlag = 1&(flags>>7) > 0
+	pk.Connect.ChkFlag = 1&(flags>>8) > 0
 
 	pk.Connect.Keepalive, offset, err = decodeUint16(buf, offset)
 	if err != nil {
@@ -431,9 +474,27 @@ func (pk *Packet) ConnectDecode(buf []byte) error {
 	}
 
 	if pk.Connect.PasswordFlag {
-		pk.Connect.Password, _, err = decodeBytes(buf, offset)
+		pk.Connect.Password, offset, err = decodeBytes(buf, offset)
 		if err != nil {
 			return ErrMalformedPassword
+		}
+	}
+
+	if pk.Connect.ChkFlag {
+		if offset >= len(buf) { // we are at the end of the packet
+			return ErrProtocolViolationFlagChkNoPublicKey
+		}
+		pk.Connect.PublicKey, offset, err = decodeBytes(buf, offset)
+		if err != nil {
+			return ErrMalformedPublickey
+		}
+
+		if offset >= len(buf) { // we are at the end of the packet
+			return ErrProtocolViolationFlagChkNoSignature
+		}
+		pk.Connect.Signature, _, err = decodeBytes(buf, offset)
+		if err != nil {
+			return ErrMalformedSignature
 		}
 	}
 

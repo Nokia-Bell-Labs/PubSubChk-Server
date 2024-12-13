@@ -51,6 +51,8 @@ var (
 	ErrMalformedWillPayload                   = Code{Code: 0x81, Reason: "malformed packet: will message"}
 	ErrMalformedUsername                      = Code{Code: 0x81, Reason: "malformed packet: username"}
 	ErrMalformedPassword                      = Code{Code: 0x81, Reason: "malformed packet: password"}
+	ErrMalformedPublickey                     = Code{Code: 0x81, Reason: "malformed packet: public key"}
+	ErrMalformedSignature                     = Code{Code: 0x81, Reason: "malformed packet: signature"}
 	ErrMalformedQos                           = Code{Code: 0x81, Reason: "malformed packet: qos"}
 	ErrMalformedOffsetUintOutOfRange          = Code{Code: 0x81, Reason: "malformed packet: offset uint out of range"}
 	ErrMalformedOffsetBytesOutOfRange         = Code{Code: 0x81, Reason: "malformed packet: offset bytes out of range"}
@@ -69,6 +71,8 @@ var (
 	ErrProtocolViolationReservedBit           = Code{Code: 0x82, Reason: "protocol violation: reserved bit not 0"}
 	ErrProtocolViolationFlagNoUsername        = Code{Code: 0x82, Reason: "protocol violation: username flag set but no value"}
 	ErrProtocolViolationFlagNoPassword        = Code{Code: 0x82, Reason: "protocol violation: password flag set but no value"}
+	ErrProtocolViolationFlagChkNoPublicKey    = Code{Code: 0x82, Reason: "protocol violation: chk flag set but no public key"}
+	ErrProtocolViolationFlagChkNoSignature    = Code{Code: 0x82, Reason: "protocol violation: chk flag set but no signature"}
 	ErrProtocolViolationUsernameNoFlag        = Code{Code: 0x82, Reason: "protocol violation: username set but no flag"}
 	ErrProtocolViolationPasswordNoFlag        = Code{Code: 0x82, Reason: "protocol violation: username set but no flag"}
 	ErrProtocolViolationPasswordTooLong       = Code{Code: 0x82, Reason: "protocol violation: password too long"}
