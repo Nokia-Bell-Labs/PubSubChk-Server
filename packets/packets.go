@@ -171,6 +171,7 @@ type ConnectParams struct {
 	WillProperties   Properties `json:"willProperties"` // -
 	Password         []byte     `json:"password"`       // -
 	Username         []byte     `json:"username"`       // -
+	ChkScheme        string     `json:"chkscheme"`      // -
 	PublicKey        []byte     `json:"publickey"`      // -
 	Signature        []byte     `json:"signature"`      // -
 	ProtocolName     []byte     `json:"protocolName"`   // -
@@ -415,14 +416,14 @@ func (pk *Packet) ConnectDecode(buf []byte) error {
 		return ErrMalformedFlags
 	}
 
-	pk.ReservedBit = 1 & flags
+	// pk.ReservedBit = 1 & flags // PubSubChk
 	pk.Connect.Clean = 1&(flags>>1) > 0
 	pk.Connect.WillFlag = 1&(flags>>2) > 0
 	pk.Connect.WillQos = 3 & (flags >> 3) // this one is not a bool
 	pk.Connect.WillRetain = 1&(flags>>5) > 0
 	pk.Connect.PasswordFlag = 1&(flags>>6) > 0
 	pk.Connect.UsernameFlag = 1&(flags>>7) > 0
-	pk.Connect.ChkFlag = 1&(flags>>8) > 0
+	pk.Connect.ChkFlag = 1&flags > 0 // PubSubChk
 
 	pk.Connect.Keepalive, offset, err = decodeUint16(buf, offset)
 	if err != nil {
@@ -481,6 +482,17 @@ func (pk *Packet) ConnectDecode(buf []byte) error {
 	}
 
 	if pk.Connect.ChkFlag {
+		if offset >= len(buf) { // we are at the end of the packet
+			return ErrProtocolViolationFlagChkNoPublicKey
+		}
+		pk.Connect.ChkScheme, offset, err = decodeString(buf, offset)
+		if err != nil {
+			return ErrMalformedChkScheme
+		}
+		if pk.Connect.ChkScheme != "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_" {
+			return ErrProtocolViolationUnsupportedChkScheme
+		}
+
 		if offset >= len(buf) { // we are at the end of the packet
 			return ErrProtocolViolationFlagChkNoPublicKey
 		}
@@ -653,6 +665,37 @@ func (pk *Packet) PingreqEncode(buf *bytes.Buffer) error {
 
 // PingreqDecode decodes a Pingreq packet.
 func (pk *Packet) PingreqDecode(buf []byte) error {
+
+	var offset int
+	var err error
+
+	if !pk.FixedHeader.Retain {
+		return nil
+	}
+	pk.PacketID, offset, err = decodeUint16(buf, offset)
+	if err != nil {
+		return nil
+	}
+
+	var filter string
+	pk.Filters = Subscriptions{}
+	for offset < len(buf) {
+		filter, offset, err = decodeString(buf, offset) // [MQTT-3.8.3-1]
+		if err != nil {
+			return ErrMalformedTopic
+		}
+
+		sub := &Subscription{
+			Filter: filter,
+		}
+
+		if len(pk.Properties.SubscriptionIdentifier) > 0 {
+			sub.Identifier = pk.Properties.SubscriptionIdentifier[0]
+		}
+
+		pk.Filters = append(pk.Filters, *sub)
+	}
+
 	return nil
 }
 
@@ -917,6 +960,10 @@ func (pk *Packet) SubackEncode(buf *bytes.Buffer) error {
 	}
 
 	nb.Write(pk.ReasonCodes)
+
+	if pk.Chk.Client.ChkFlag {
+		// nb.Write(encodeUint64(pk.Chk.Client.Clock))
+	}
 
 	pk.FixedHeader.Remaining = nb.Len()
 	pk.FixedHeader.Encode(buf)

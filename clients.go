@@ -489,6 +489,7 @@ func (cl *Client) ReadPacket(fh *packets.FixedHeader) (pk packets.Packet, err er
 	case packets.Unsuback:
 		err = pk.UnsubackDecode(px)
 	case packets.Pingreq:
+		err = pk.PingreqDecode(px)
 	case packets.Pingresp:
 	case packets.Auth:
 		err = pk.AuthDecode(px)

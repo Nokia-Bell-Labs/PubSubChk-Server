@@ -1066,3 +1066,147 @@ func TestInlineUnsubscribe(t *testing.T) {
 	ok = index.InlineUnsubscribe(1, "not/exist")
 	require.False(t, ok)
 }
+
+func TestTopicsIndex_scanMessages(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		filter string
+		d      int
+		n      *particle
+		pks    []packets.Packet
+		want   []packets.Packet
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanMessages(tt.filter, tt.d, tt.n, tt.pks)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanMessages() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTopicsIndex_scanMessages(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		filter string
+		d      int
+		n      *particle
+		pks    []packets.Packet
+		want   []packets.Packet
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanMessages(tt.filter, tt.d, tt.n, tt.pks)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanMessages() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTopicsIndex_scanMessages(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		filter string
+		d      int
+		n      *particle
+		pks    []packets.Packet
+		want   []packets.Packet
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanMessages(tt.filter, tt.d, tt.n, tt.pks)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanMessages() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTopicsIndex_scanMessages(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		filter string
+		d      int
+		n      *particle
+		pks    []packets.Packet
+		want   []packets.Packet
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanMessages(tt.filter, tt.d, tt.n, tt.pks)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanMessages() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTopicsIndex_scanSubscribers(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		topic string
+		d     int
+		n     *particle
+		subs  *Subscribers
+		want  *Subscribers
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanSubscribers(tt.topic, tt.d, tt.n, tt.subs)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanSubscribers() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTopicsIndex_scanSubscribers(t *testing.T) {
+	tests := []struct {
+		name string // description of this test case
+		// Named input parameters for target function.
+		topic string
+		d     int
+		n     *particle
+		subs  *Subscribers
+		want  *Subscribers
+	}{
+		// TODO: Add test cases.
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := NewTopicsIndex()
+			got := x.scanSubscribers(tt.topic, tt.d, tt.n, tt.subs)
+			// TODO: update the condition below to compare got with tt.want.
+			if true {
+				t.Errorf("scanSubscribers() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

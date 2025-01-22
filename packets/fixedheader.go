@@ -46,6 +46,8 @@ func (fh *FixedHeader) Decode(hb byte) error {
 		}
 
 		fh.Qos = (hb >> 1) & 0x03
+	case Pingreq:
+		fh.Retain = hb&0x01 > 0 // is retain flag - used as ChkFlag
 	default:
 		if (hb>>0)&0x01 != 0 ||
 			(hb>>1)&0x01 != 0 ||

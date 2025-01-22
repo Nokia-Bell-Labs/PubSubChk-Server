@@ -51,8 +51,6 @@ func Test_Scenario1_SubscribeBeforePublish(t *testing.T) {
 		// received <- pk.Payload
 		// msg := received
 		msg := pk.Payload
-		message := msg[:len(msg)-96]   // Remove signature
-		signature := msg[len(msg)-96:] // Extract signature
 		// assert.Equal(t, payload, message) // Verify payload
 		assert.True(t, VerifyPayloadSignature(publicKey.Compress(), message, signature), "BLS signature should be valid")
 	}

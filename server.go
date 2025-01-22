@@ -738,7 +738,12 @@ func (s *Server) processConnect(cl *Client, _ packets.Packet) error {
 }
 
 // processPingreq processes a Pingreq packet.
-func (s *Server) processPingreq(cl *Client, _ packets.Packet) error {
+func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
+	if pk.FixedHeader.Retain {
+		// The retain flag is used as the Chk flag in a PINGREQ packet.
+		// In this case, we'll craft a custom PINGRESP packet to send back.
+		return nil
+	}
 	return cl.WritePacket(packets.Packet{
 		FixedHeader: packets.FixedHeader{
 			Type: packets.Pingresp, // [MQTT-3.12.4-1]
