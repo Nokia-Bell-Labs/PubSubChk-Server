@@ -6,6 +6,7 @@ package packets
 
 import (
 	"bytes"
+	"log"
 )
 
 // FixedHeader contains the values of the fixed header portion of the MQTT packet.
@@ -42,17 +43,22 @@ func (fh *FixedHeader) Decode(hb byte) error {
 		fallthrough
 	case Unsubscribe:
 		if (hb>>0)&0x01 != 0 || (hb>>1)&0x01 != 1 || (hb>>2)&0x01 != 0 || (hb>>3)&0x01 != 0 { // [MQTT-3.8.1-1] [MQTT-3.10.1-1]
+			log.Println("Malformed subscribe in fixed header:", hb)
 			return ErrMalformedFlags
 		}
 
 		fh.Qos = (hb >> 1) & 0x03
 	case Pingreq:
-		fh.Retain = hb&0x01 > 0 // is retain flag - used as ChkFlag
+		//fh.Retain = hb&0x01 > 0 // is retain flag - used as ChkFlag
+		fh.Qos = (hb >> 1) & 0x03 // qos flag
+		log.Println("Pingreq QoS:", fh.Qos)
+
 	default:
 		if (hb>>0)&0x01 != 0 ||
 			(hb>>1)&0x01 != 0 ||
 			(hb>>2)&0x01 != 0 ||
 			(hb>>3)&0x01 != 0 { // [MQTT-3.8.3-5] [MQTT-3.14.1-1] [MQTT-3.15.1-1]
+			log.Println("Malformed any in fixed header:", hb, fh.Type)
 			return ErrMalformedFlags
 		}
 	}

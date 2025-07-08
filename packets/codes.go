@@ -135,6 +135,13 @@ var (
 	ErrWildcardSubscriptionsNotSupported        = Code{Code: 0xA2, Reason: "wildcard subscriptions not supported"}
 	ErrInlineSubscriptionHandlerInvalid         = Code{Code: 0xA3, Reason: "inline subscription handler not valid."}
 	ErrChkFlagRequired                          = Code{Code: 0xA4, Reason: "chk flag is required."}
+	ErrSignatureInvalid                         = Code{Code: 0xA5, Reason: "CHK signature is invalid."}
+	ErrMerkleTreeInizializationFailed           = Code{Code: 0xA6, Reason: "Merkle tree initialization failed."}
+	ErrAggregatePublicKeyFailed                 = Code{Code: 0xA6, Reason: "aggregate public key failed."}
+	ErrChkTopicMismatch                         = Code{Code: 0xA6, Reason: "chk topic mismatch."}
+	ErrChkUnsubscribeFailed                     = Code{Code: 0xA6, Reason: "chk unsubscribe failed."}
+	ErrMalformedClock                           = Code{Code: 0xA7, Reason: "malformed publish packet: clock"}
+	ErrClockMismatch                            = Code{Code: 0xA8, Reason: "clock mismatch in publish packet"}
 
 	// MQTTv3 specific bytes.
 	Err3UnsupportedProtocolVersion = Code{Code: 0x01}

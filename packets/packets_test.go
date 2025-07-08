@@ -531,56 +531,56 @@ func TestPacket_ConnectEncode(t *testing.T) {
 	}
 }
 
-func TestPacket_ConnectEncode(t *testing.T) {
-	tests := []struct {
-		name string // description of this test case
-		// Named input parameters for target function.
-		buf     *bytes.Buffer
-		wantErr bool
-	}{
-		// TODO: Add test cases.
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// TODO: construct the receiver type.
-			var pk Packet
-			gotErr := pk.ConnectEncode(tt.buf)
-			if gotErr != nil {
-				if !tt.wantErr {
-					t.Errorf("ConnectEncode() failed: %v", gotErr)
-				}
-				return
-			}
-			if tt.wantErr {
-				t.Fatal("ConnectEncode() succeeded unexpectedly")
-			}
-		})
-	}
-}
+// func TestPacket_ConnectEncode(t *testing.T) {
+// 	tests := []struct {
+// 		name string // description of this test case
+// 		// Named input parameters for target function.
+// 		buf     *bytes.Buffer
+// 		wantErr bool
+// 	}{
+// 		// TODO: Add test cases.
+// 	}
+// 	for _, tt := range tests {
+// 		t.Run(tt.name, func(t *testing.T) {
+// 			// TODO: construct the receiver type.
+// 			var pk Packet
+// 			gotErr := pk.ConnectEncode(tt.buf)
+// 			if gotErr != nil {
+// 				if !tt.wantErr {
+// 					t.Errorf("ConnectEncode() failed: %v", gotErr)
+// 				}
+// 				return
+// 			}
+// 			if tt.wantErr {
+// 				t.Fatal("ConnectEncode() succeeded unexpectedly")
+// 			}
+// 		})
+// 	}
+// }
 
-func TestPacket_ConnectEncode(t *testing.T) {
-	tests := []struct {
-		name string // description of this test case
-		// Named input parameters for target function.
-		buf     *bytes.Buffer
-		wantErr bool
-	}{
-		// TODO: Add test cases.
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// TODO: construct the receiver type.
-			var pk Packet
-			gotErr := pk.ConnectEncode(tt.buf)
-			if gotErr != nil {
-				if !tt.wantErr {
-					t.Errorf("ConnectEncode() failed: %v", gotErr)
-				}
-				return
-			}
-			if tt.wantErr {
-				t.Fatal("ConnectEncode() succeeded unexpectedly")
-			}
-		})
-	}
-}
+// func TestPacket_ConnectEncode(t *testing.T) {
+// 	tests := []struct {
+// 		name string // description of this test case
+// 		// Named input parameters for target function.
+// 		buf     *bytes.Buffer
+// 		wantErr bool
+// 	}{
+// 		// TODO: Add test cases.
+// 	}
+// 	for _, tt := range tests {
+// 		t.Run(tt.name, func(t *testing.T) {
+// 			// TODO: construct the receiver type.
+// 			var pk Packet
+// 			gotErr := pk.ConnectEncode(tt.buf)
+// 			if gotErr != nil {
+// 				if !tt.wantErr {
+// 					t.Errorf("ConnectEncode() failed: %v", gotErr)
+// 				}
+// 				return
+// 			}
+// 			if tt.wantErr {
+// 				t.Fatal("ConnectEncode() succeeded unexpectedly")
+// 			}
+// 		})
+// 	}
+// }

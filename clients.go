@@ -128,10 +128,11 @@ type ClientProperties struct {
 	Props           packets.Properties
 	Will            Will
 	Username        []byte
-	SecretKey       *blst.SecretKey // the private key of the client
-	PublicKey       *blst.P2Affine  // the public key of the client
+	SecretKey       *blst.SecretKey         // the private key of the client PubSubChk
+	PublicKey       packets.PublicKeyMinSig // the public key of the client PubSubChk
 	ProtocolVersion byte
 	Clean           bool
+	Chk             bool
 }
 
 // Will contains the last will and testament details for a client connection.
@@ -151,13 +152,15 @@ func newClient(c net.Conn, o *ops) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
 	cl := &Client{
 		State: ClientState{
-			Inflight:      NewInflights(),
-			Subscriptions: NewSubscriptions(),
-			TopicAliases:  NewTopicAliases(o.options.Capabilities.TopicAliasMaximum),
-			open:          ctx,
-			cancelOpen:    cancel,
-			Keepalive:     defaultKeepalive,
-			outbound:      make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending),
+			Inflight:         NewInflights(),
+			Subscriptions:    NewSubscriptions(),
+			TopicAliases:     NewTopicAliases(o.options.Capabilities.TopicAliasMaximum),
+			open:             ctx,
+			cancelOpen:       cancel,
+			Keepalive:        defaultKeepalive,
+			outbound:         make(chan *packets.Packet, o.options.Capabilities.MaximumClientWritesPending),
+			PublishedClocks:  make(map[string]uint16),
+			SubscribedClocks: make(map[string]map[packets.PublicKeyMinSig]uint16),
 		},
 		Properties: ClientProperties{
 			ProtocolVersion: defaultClientProtocolVersion, // default protocol version
@@ -241,6 +244,10 @@ func (cl *Client) ParseConnect(lid string, pk packets.Packet) {
 		if pk.Connect.WillFlag {
 			cl.Properties.Will.Flag = 1 // atomic for checking
 		}
+	}
+	if pk.Connect.ChkFlag {
+		cl.Properties.Chk = true
+		cl.Properties.PublicKey = *new(packets.PublicKeyMinSig).Uncompress(pk.Connect.PublicKey)
 	}
 }
 
@@ -448,6 +455,8 @@ func (cl *Client) ReadPacket(fh *packets.FixedHeader) (pk packets.Packet, err er
 	atomic.AddInt64(&cl.ops.info.PacketsReceived, 1)
 
 	pk.ProtocolVersion = cl.Properties.ProtocolVersion // inherit client protocol version for decoding
+	pk.Chk = cl.Properties.Chk                         // inherit client chk flag for decoding
+
 	pk.FixedHeader = *fh
 	p := make([]byte, pk.FixedHeader.Remaining)
 	n, err := io.ReadFull(cl.Net.bconn, p)

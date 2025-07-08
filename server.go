@@ -6,12 +6,15 @@
 package mqtt
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +25,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/mochi-mqtt/server/v2/system"
+	mt "github.com/txaty/go-merkletree"
 
 	"log/slog"
 )
@@ -31,6 +35,7 @@ const (
 	defaultSysTopicInterval int64 = 1       // the interval between $SYS topic publishes
 	LocalListener                 = "local"
 	InlineClientId                = "inline"
+	DST                           = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
 )
 
 var (
@@ -134,16 +139,27 @@ type Options struct {
 // Server is an MQTT broker server. It should be created with server.New()
 // in order to ensure all the internal fields are correctly populated.
 type Server struct {
-	Options      *Options             // configurable server options
-	Listeners    *listeners.Listeners // listeners are network interfaces which listen for new connections
-	Clients      *Clients             // clients known to the broker
-	Topics       *TopicsIndex         // an index of topic filter subscriptions and retained messages
-	Info         *system.Info         // values about the server commonly known as $SYS topics
-	loop         *loop                // loop contains tickers for the system event loop
-	done         chan bool            // indicate that the server is ending
-	Log          *slog.Logger         // minimal no-alloc logger
-	hooks        *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
-	inlineClient *Client              // inlineClient is a special client used for inline subscriptions and inline Publish
+	Options      *Options                                                                // configurable server options
+	Listeners    *listeners.Listeners                                                    // listeners are network interfaces which listen for new connections
+	Clients      *Clients                                                                // clients known to the broker
+	Topics       *TopicsIndex                                                            // an index of topic filter subscriptions and retained messages
+	Info         *system.Info                                                            // values about the server commonly known as $SYS topics
+	loop         *loop                                                                   // loop contains tickers for the system event loop
+	done         chan bool                                                               // indicate that the server is ending
+	Log          *slog.Logger                                                            // minimal no-alloc logger
+	hooks        *Hooks                                                                  // hooks contains hooks for extra functionality such as auth and persistent storage
+	inlineClient *Client                                                                 // inlineClient is a special client used for inline subscriptions and inline Publish
+	topicTrees   map[string]TopicData                                                    // contains a map topic string-> all properties related to PubSubChk
+	multiAcks    map[packets.PublicKeyMinSig]map[uint16]packets.AggregatePublicKeyMinSig // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
+}
+
+// PubSubChk
+type TopicData struct {
+	SubscribersPks      []*packets.PublicKeyMinSig //TODO store this list already as DataBlock, for direct merkle tree generation?
+	AggregatePk         packets.AggregatePublicKeyMinSig
+	PkRoot              []byte //not needed
+	PkTree              *mt.MerkleTree
+	SubscribersPkBlocks []mt.DataBlock // compressed pks
 }
 
 // loop contains interval tickers for the system events loop.
@@ -162,6 +178,20 @@ type ops struct {
 	info    *system.Info // pointers to server system info
 	hooks   *Hooks       // pointer to the server hooks
 	log     *slog.Logger // a structured logger for the client
+}
+
+type extPubKey struct {
+	pubKey *packets.PublicKeyMinSig
+}
+type genericBytes struct {
+	data []byte
+}
+
+func (t *extPubKey) Serialize() ([]byte, error) {
+	return t.pubKey.Compress(), nil
+}
+func (t genericBytes) Serialize() ([]byte, error) {
+	return t.data, nil
 }
 
 // New returns a new instance of mochi mqtt broker. Optional parameters
@@ -195,6 +225,7 @@ func New(opts *Options) *Server {
 		hooks: &Hooks{
 			Log: opts.Logger,
 		},
+		topicTrees: make(map[string]TopicData), // PubSubChk - initialize the topic trees map
 	}
 
 	if s.Options.InlineClient {
@@ -869,6 +900,12 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		return s.DisconnectClient(cl, packets.ErrReceiveMaximum) // ~[MQTT-3.3.4-7] ~[MQTT-3.3.4-8]
 	}
 
+	if pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
+		return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
+	} else {
+		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
+	}
+
 	if !cl.Net.Inline && !s.hooks.OnACLCheck(cl, pk.TopicName, true) {
 		if pk.FixedHeader.Qos == 0 {
 			return nil
@@ -889,6 +926,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 
 	pk.Origin = cl.ID
 	pk.Created = time.Now().Unix()
+	//pk.PublicKey = cl.Properties.PublicKey.Compress()
 
 	if !cl.Net.Inline {
 		if pki, ok := cl.State.Inflight.Get(pk.PacketID); ok {
@@ -1157,8 +1195,30 @@ func (s *Server) buildAck(packetID uint16, pkt, qos byte, properties packets.Pro
 
 // processPuback processes a Puback packet, denoting completion of a QOS 1 packet sent from the server.
 func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
-	if _, ok := cl.State.Inflight.Get(pk.PacketID); !ok {
+	publish, ok := cl.State.Inflight.Get(pk.PacketID)
+	if !ok {
 		return nil // omit, but would be packets.ErrPacketIdentifierNotFound
+	}
+	log.Println("Puback packet:")
+	if pk.Chk {
+		//TODO verify signature
+		data := append(publish.Payload, encodeUint16(publish.Clock)...)
+		// log.Println("Puback Signature:", pk.Signature)
+		// log.Println("Puback PublicKey:", cl.Properties.PublicKey.Compress())
+		// log.Println("Publish payload:", publish.Payload)
+		// log.Println("Publish clock:", publish.Clock)
+		isValid := new(packets.SignatureMinSig).VerifyCompressed(pk.Signature, false, cl.Properties.PublicKey.Compress(), false, data, []byte(DST))
+		log.Println("Puback signature is valid?", isValid)
+
+		// temp := new(packets.PublicKeyMinSig).Uncompress(pk.PublicKey)
+		// if s.multiAcks[*temp][pk.PacketID] == (packets.AggregatePublicKeyMinSig{}) {
+		// 	//initialize the aggregate pubkey with one pk
+		// 	// s.multiAcks[*temp][pk.PacketID] = new(packets.AggregatePublicKeyMinSig).AggregateCompressed([]packets.PublicKeyMinSig{temp}, false)
+		// } else {
+		// 	//aggregate all the public keys
+		// }
+		//TODO: remember to delete from this data structure once sent to publisher
+
 	}
 
 	if ok := cl.State.Inflight.Delete(pk.PacketID); ok { // [MQTT-4.3.2-5]
@@ -1242,7 +1302,9 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 	if _, ok := cl.State.Inflight.Get(pk.PacketID); ok {
 		code = packets.ErrPacketIdentifierInUse
 	}
-
+	// for _, sub := range pk.Filters {
+	// 	log.Println("Here's how filters are: ", sub.Filter)
+	// }
 	filterExisted := make([]bool, len(pk.Filters))
 	reasonCodes := make([]byte, len(pk.Filters))
 	for i, sub := range pk.Filters {
@@ -1264,6 +1326,35 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				atomic.AddInt64(&s.Info.Subscriptions, 1)
 			}
 			cl.State.Subscriptions.Add(sub.Filter, sub) // [MQTT-3.2.2-10]
+			// log.Println(cl.Properties.Chk)
+			if cl.Properties.Chk { //PubSubChk
+				td, exists := s.topicTrees[sub.Filter]
+				if !exists {
+					td.AggregatePk = *new(packets.AggregatePublicKeyMinSig)
+					// the first block is a dummy block so that the tree generation does not give error
+					td.SubscribersPkBlocks = dummyBlock()
+					s.topicTrees[sub.Filter] = td
+				}
+				if len(td.SubscribersPks) == 1 {
+					td.SubscribersPkBlocks = td.SubscribersPkBlocks[1:] // remove the dummy block
+				}
+				var err error
+				td.SubscribersPks = append(td.SubscribersPks, &cl.Properties.PublicKey)
+				block := &extPubKey{pubKey: &cl.Properties.PublicKey}
+				td.SubscribersPkBlocks = append(td.SubscribersPkBlocks, block)
+				// log.Println("Tree size: ", len(td.SubscribersPkBlocks), td.SubscribersPks, td.SubscribersPkBlocks)
+				td.PkTree, err = mt.New(nil, td.SubscribersPkBlocks)
+				if err != nil {
+					return packets.ErrMerkleTreeInizializationFailed
+				}
+				td.PkRoot = td.PkTree.Root[:]
+
+				td.AggregatePk, err = aggregate(&td)
+				if err != nil {
+					return packets.ErrAggregatePublicKeyFailed
+				}
+				s.topicTrees[sub.Filter] = td
+			}
 
 			if sub.Qos > s.Options.Capabilities.MaximumQos {
 				sub.Qos = s.Options.Capabilities.MaximumQos // [MQTT-3.2.2-9]
@@ -1310,6 +1401,20 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 	return nil
 }
 
+func aggregate(td *TopicData) (packets.AggregatePublicKeyMinSig, error) {
+	keys := td.SubscribersPks
+	agg := td.AggregatePk
+	if !agg.Aggregate(keys, true) {
+		return packets.AggregatePublicKeyMinSig{}, packets.ErrAggregatePublicKeyFailed
+	}
+	return agg, nil
+}
+func dummyBlock() []mt.DataBlock {
+	blocks := make([]mt.DataBlock, 1)
+	blocks[0] = genericBytes{data: []byte{0x00, 0x00, 0x00}} //insecure: must be replaced
+	return blocks
+}
+
 // processUnsubscribe processes an unsubscribe packet.
 func (s *Server) processUnsubscribe(cl *Client, pk packets.Packet) error {
 	code := packets.CodeSuccess
@@ -1331,7 +1436,40 @@ func (s *Server) processUnsubscribe(cl *Client, pk packets.Packet) error {
 		} else {
 			reasonCodes[i] = packets.CodeNoSubscriptionExisted.Code
 		}
+		if cl.Properties.Chk { //PubSubChk
 
+			// td, exists := s.topicTrees[sub.Filter]
+			// if !exists {
+			// 	return packets.ErrChkTopicMismatch
+			// }
+			// idx := slices.IndexFunc(td.SubscribersPks, func(pk *packets.PublicKeyMinSig) bool {
+			// 	return pk != nil && cl.Properties.PublicKey == *pk
+			// })
+			// if idx != -1 {
+			// 	// log.Println("Removing subscriber: ", idx, " from topic: ", sub.Filter)
+			// 	td.SubscribersPks = append(td.SubscribersPks[:idx], td.SubscribersPks[idx+1:]...)
+			// 	td.SubscribersPkBlocks = append(td.SubscribersPkBlocks[:idx], td.SubscribersPkBlocks[idx+1:]...)
+			// 	if len(td.SubscribersPks) == 1 {
+			// 		td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
+			// 	}
+			// }
+			// if len(td.SubscribersPks) == 0 {
+			// 	delete(s.topicTrees, sub.Filter)
+			// } else {
+			// 	var err error
+			// 	td.PkRoot = td.PkTree.Root[:]
+			// 	td.AggregatePk, err = aggregate(&td)
+			// 	if err != nil {
+			// 		return packets.ErrAggregatePublicKeyFailed
+			// 	}
+			// 	s.topicTrees[sub.Filter] = td
+			// }
+			// // log.Println("Size of structures:", len(td.SubscribersPks), len(td.SubscribersPkBlocks))
+			err := s.RemoveSubscriberFromTopic(cl, sub.Filter, cl.Properties.PublicKey)
+			if err != nil {
+				return err
+			}
+		}
 		cl.State.Subscriptions.Delete(sub.Filter) // [MQTT-3.10.4-2] [MQTT-3.10.4-2] ~[MQTT-3.10.4-3]
 	}
 
@@ -1354,12 +1492,50 @@ func (s *Server) processUnsubscribe(cl *Client, pk packets.Packet) error {
 	return cl.WritePacket(ack)
 }
 
+func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey packets.PublicKeyMinSig) error {
+	td, exists := s.topicTrees[filter]
+	if !exists {
+		return packets.ErrChkTopicMismatch
+	}
+	idx := slices.IndexFunc(td.SubscribersPks, func(pk *packets.PublicKeyMinSig) bool {
+		return pk != nil && cl.Properties.PublicKey == *pk
+	})
+	if idx != -1 {
+		// log.Println("Removing subscriber: ", idx, " from topic: ", filter)
+		td.SubscribersPks = append(td.SubscribersPks[:idx], td.SubscribersPks[idx+1:]...)
+		td.SubscribersPkBlocks = append(td.SubscribersPkBlocks[:idx], td.SubscribersPkBlocks[idx+1:]...)
+		if len(td.SubscribersPks) == 1 {
+			td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
+		}
+	}
+	if len(td.SubscribersPks) == 0 {
+		delete(s.topicTrees, filter)
+	} else {
+		var err error
+		td.PkRoot = td.PkTree.Root[:]
+		td.AggregatePk, err = aggregate(&td)
+		if err != nil {
+			return packets.ErrAggregatePublicKeyFailed
+		}
+		s.topicTrees[filter] = td
+	}
+	// log.Println("Size of structures:", len(td.SubscribersPks), len(td.SubscribersPkBlocks))
+	return nil
+}
+
 // UnsubscribeClient unsubscribes a client from all of their subscriptions.
 func (s *Server) UnsubscribeClient(cl *Client) {
 	i := 0
 	filterMap := cl.State.Subscriptions.GetAll()
 	filters := make([]packets.Subscription, len(filterMap))
 	for k := range filterMap {
+		if cl.Properties.Chk {
+			log.Println("Removing subscriber from topic: ", k, " for client: ", cl.ID)
+			err := s.RemoveSubscriberFromTopic(cl, k, cl.Properties.PublicKey)
+			if err != nil {
+				log.Println("Error removing subscriber from topic: ", err)
+			}
+		}
 		cl.State.Subscriptions.Delete(k)
 	}
 
@@ -1754,6 +1930,13 @@ func (s *Server) sendDelayedLWT(dt int64) {
 			s.loop.willDelayed.Delete(id)
 		}
 	}
+}
+
+// encodeUint16 encodes a uint16 value into a 2-byte slice (big-endian).
+func encodeUint16(val uint16) []byte {
+	buf := make([]byte, 2)
+	binary.BigEndian.PutUint16(buf, val)
+	return buf
 }
 
 // Int64toa converts an int64 to a string.

@@ -20,7 +20,7 @@ import (
 
 	"github.com/tchap/go-patricia/v2/patricia"
 
-	"github.com/hashicorp/golang-lru"
+	lru "github.com/hashicorp/golang-lru"
 )
 
 func main() {
@@ -70,19 +70,20 @@ func main() {
 type Topic string
 type PublicKeyStr string
 type PublicKeyState int64
-type AggregateSignatureMinSig = blst.P1Aggregate
+
+// type AggregateSignatureMinSig = blst.P1Aggregate
 
 type TopicChk struct {
-	clocks       map[PublicKeyStr]uint64
-	acks         *simplelru.LRU[int, MultiAck]
+	clocks map[PublicKeyStr]uint64
+	// acks         *simplelru.LRU[int, MultiAck]
 	keyDirectory *patricia.Trie
 }
 
 type MultiAck struct {
-	signature     *AggregateSignatureMinSig
-	timestamp	 *timestamp.Timestamp
-	message        byte[]
-	pendingAcks    map[PublicKeyStr][]uint64 // message id
+	// signature   *AggregateSignatureMinSig
+	timestamp   *timestamp.Timestamp
+	message     []byte
+	pendingAcks map[PublicKeyStr][]uint64 // message id
 }
 
 type ExampleHookOptions struct {
@@ -272,11 +273,11 @@ func (h *ExampleHook) OnPacketProcessed(cl *mqtt.Client, pk packets.Packet, err 
 		if pk.FixedHeader.Retain {
 			h.Log.Info("received multiack request with CHK flag", "client", cl.ID)
 
-			for i,  := range h.config.topicChk["test"].acks.Values() {
-				if v != i+128 {
-					t.Fatalf("bad value: %v", v)
-				}
-			}
+			// for i,  := range h.config.topicChk["test"].acks.Values() {
+			// 	if v != i+128 {
+			// 		t.Fatalf("bad value: %v", v)
+			// 	}
+			// }
 
 			cl.WritePacket(packets.Packet{
 				FixedHeader: packets.FixedHeader{

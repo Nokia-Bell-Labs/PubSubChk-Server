@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ const (
 	Disconnect                 // 14
 	Auth                       // 15
 	WillProperties byte = 99   // Special byte for validating Will Properties.
+	DST                 = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
 )
 
 var (
@@ -132,13 +134,16 @@ type Packet struct {
 	Created         int64         // unix timestamp indicating time packet was created/received on the server
 	Expiry          int64         // unix timestamp indicating when the packet will expire and should be deleted
 	Mods            Mods          // internal broker control values for controlling certain mqtt v5 compliance
-	Chk             Chk           // verifiable properties
 	PacketID        uint16        // packet id for the packet (publish, qos, etc)
 	ProtocolVersion byte          // protocol version of the client the packet belongs to
 	SessionPresent  bool          // session existed for connack
 	ReasonCode      byte          // reason code for a packet response (acks, etc)
 	ReservedBit     byte          // reserved, do not use (except in testing)
 	Ignore          bool          // if true, do not perform any message forwarding operations
+	Chk             bool          // verifiable properties //PubSubChk
+	PublicKey       []byte        // the public key of the client, if applicable (used for PubSubChk)
+	Clock           uint16        // the vector clock of the client, if applicable (used for PubSubChk)
+	Signature       []byte        // the signature of the client, if applicable (used for PubSubChk)
 }
 
 // Mods specifies certain values required for certain mqtt v5 compliance within packet encoding/decoding.
@@ -148,7 +153,7 @@ type Mods struct {
 	AllowResponseInfo   bool   // if response info is disallowed
 }
 
-// Chk specifies certain values required for verifiable broker functioning.
+// Chk specifies certain values required for verifiable broker functioning. //PubSubChk TODO
 type Chk struct {
 	Clocks map[string]uint64 // Vector clock map of all publishers
 	Client ChkClient
@@ -161,7 +166,7 @@ type Chk struct {
 
 // Chk specifies certain values required for verifiable broker functioning, specific to the client.
 type ChkClient struct {
-	PublicKey []byte // the public key of the client
+	PublicKey []byte // the public key of the client //TODO save it here
 	Clock     int64  // the vector clock
 	ChkFlag   bool   // if true, validate PubSubChk // TODO
 }
@@ -217,13 +222,14 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 		Mods: Mods{
 			MaxSize: pk.Mods.MaxSize,
 		},
-		Chk: Chk{
-			Clocks: make(map[string]uint64, len(pk.Chk.Clocks)),
-			Client: ChkClient{
-				PublicKey: pk.Chk.Client.PublicKey,
-				Clock:     pk.Chk.Client.Clock,
-			},
-		},
+		Chk: pk.Chk, // PubSubChk
+		// Chk{
+		// 	Clocks: make(map[string]uint64, len(pk.Chk.Clocks)),
+		// 	Client: ChkClient{
+		// 		PublicKey: pk.Chk.Client.PublicKey,
+		// 		Clock:     pk.Chk.Client.Clock,
+		// 	},
+		// },
 		ReservedBit:     pk.ReservedBit,
 		ProtocolVersion: pk.ProtocolVersion,
 		Connect: ConnectParams{
@@ -269,11 +275,12 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 		p.Connect.WillPayload = append([]byte{}, pk.Connect.WillPayload...)
 	}
 
-	if pk.Chk.Client.ChkFlag {
+	if pk.Chk {
+		p.Clock = pk.Clock
 		p.Connect.ChkFlag = true
-		for key, value := range pk.Chk.Clocks {
-			p.Chk.Clocks[key] = value
-		}
+		// for key, value := range pk.Chk.Clocks {
+		// 	p.Chk.Clocks[key] = value
+		// }
 	}
 
 	if len(pk.Payload) > 0 {
@@ -282,6 +289,12 @@ func (pk *Packet) Copy(allowTransfer bool) Packet {
 
 	if len(pk.ReasonCodes) > 0 {
 		p.ReasonCodes = append([]byte{}, pk.ReasonCodes...)
+	}
+	if len(pk.PublicKey) > 0 {
+		p.PublicKey = append([]byte{}, pk.PublicKey...)
+	}
+	if len(pk.Signature) > 0 {
+		p.Signature = append([]byte{}, pk.Signature...)
 	}
 
 	return p
@@ -489,7 +502,7 @@ func (pk *Packet) ConnectDecode(buf []byte) error {
 		if err != nil {
 			return ErrMalformedChkScheme
 		}
-		if pk.Connect.ChkScheme != "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_" {
+		if pk.Connect.ChkScheme != DST {
 			return ErrProtocolViolationUnsupportedChkScheme
 		}
 
@@ -564,6 +577,10 @@ func (pk *Packet) ConnectValidate() Code {
 
 	if !pk.Connect.WillFlag && pk.Connect.WillRetain {
 		return ErrProtocolViolationWillFlagSurplusRetain // [MQTT-3.1.2-13]
+	}
+
+	if pk.Connect.ChkFlag && !new(SignatureMinSig).VerifyCompressed(pk.Connect.Signature, true, pk.Connect.PublicKey, true, pk.Connect.PublicKey, []byte(DST)) {
+		return ErrSignatureInvalid //PubSubChk
 	}
 
 	return CodeSuccess
@@ -730,6 +747,12 @@ func (pk *Packet) PublishEncode(buf *bytes.Buffer) error {
 		pk.Properties.Encode(pk.FixedHeader.Type, pk.Mods, pb, nb.Len()+len(pk.Payload))
 		nb.Write(pb.Bytes())
 	}
+	if pk.Chk {
+		nb.Write(encodeUint16(pk.Clock))
+		nb.Write(encodeBytes(pk.PublicKey))
+		nb.Write(encodeBytes(pk.Signature))
+		//extra = 2 + len(pk.PublicKey) + len(pk.Signature)
+	}
 
 	pk.FixedHeader.Remaining = nb.Len() + len(pk.Payload)
 	pk.FixedHeader.Encode(buf)
@@ -764,7 +787,22 @@ func (pk *Packet) PublishDecode(buf []byte) error {
 
 		offset += n
 	}
-
+	if pk.Chk {
+		log.Println("PubSubChk Publish received!")
+		pk.Clock, offset, err = decodeUint16(buf, offset)
+		log.Println("PubSubChk Clock:", pk.Clock)
+		if err != nil {
+			return fmt.Errorf("%s: %w", err, ErrMalformedClock)
+		}
+		pk.PublicKey, offset, err = decodeBytes(buf, offset)
+		if err != nil {
+			return fmt.Errorf("%s: %w", err, ErrMalformedPublickey)
+		}
+		pk.Signature, offset, err = decodeBytes(buf, offset)
+		if err != nil {
+			return fmt.Errorf("%s: %w", err, ErrMalformedSignature)
+		}
+	}
 	pk.Payload = buf[offset:]
 
 	return nil
@@ -799,6 +837,12 @@ func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
 	if len(pk.Properties.SubscriptionIdentifier) > 0 {
 		return ErrProtocolViolationSurplusSubID // [MQTT-3.3.4-6]
 	}
+	if pk.Chk {
+		data := append(append(pk.Payload, pk.PublicKey...), encodeUint16(pk.Clock)...)
+		if !new(SignatureMinSig).VerifyCompressed(pk.Signature, true, pk.PublicKey, true, data, []byte(DST)) {
+			return ErrSignatureInvalid //PubSubChk
+		}
+	}
 
 	return CodeSuccess
 }
@@ -832,6 +876,8 @@ func (pk *Packet) encodePubAckRelRecComp(buf *bytes.Buffer) error {
 func (pk *Packet) decodePubAckRelRecComp(buf []byte) error {
 	var offset int
 	var err error
+	log.Println("Remaining Buffer:", buf[offset:], len(buf[offset:]))
+
 	pk.PacketID, offset, err = decodeUint16(buf, offset)
 	if err != nil {
 		return fmt.Errorf("%s: %w", err, ErrMalformedPacketID)
@@ -848,6 +894,12 @@ func (pk *Packet) decodePubAckRelRecComp(buf []byte) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", err, ErrMalformedProperties)
 			}
+		}
+	}
+	if pk.Chk {
+		pk.Signature = buf[offset+2:]
+		if len(pk.Signature) != 48 {
+			return ErrMalformedSignature
 		}
 	}
 
@@ -961,8 +1013,8 @@ func (pk *Packet) SubackEncode(buf *bytes.Buffer) error {
 
 	nb.Write(pk.ReasonCodes)
 
-	if pk.Chk.Client.ChkFlag {
-		// nb.Write(encodeUint64(pk.Chk.Client.Clock))
+	if pk.Chk {
+		// nb.Write(encodeUint64(pk.Chk.Client.Clock)) pubsubchk TODO updated clocks
 	}
 
 	pk.FixedHeader.Remaining = nb.Len()
