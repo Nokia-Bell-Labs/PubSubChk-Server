@@ -51,7 +51,6 @@ var (
 	ErrMalformedWillPayload                     = Code{Code: 0x81, Reason: "malformed packet: will message"}
 	ErrMalformedUsername                        = Code{Code: 0x81, Reason: "malformed packet: username"}
 	ErrMalformedPassword                        = Code{Code: 0x81, Reason: "malformed packet: password"}
-	ErrMalformedChkScheme                       = Code{Code: 0x81, Reason: "malformed packet: Chk scheme"}
 	ErrMalformedPublickey                       = Code{Code: 0x81, Reason: "malformed packet: public key"}
 	ErrMalformedSignature                       = Code{Code: 0x81, Reason: "malformed packet: signature"}
 	ErrMalformedQos                             = Code{Code: 0x81, Reason: "malformed packet: qos"}
@@ -66,6 +65,7 @@ var (
 	ErrMalformedWillProperties                  = Code{Code: 0x81, Reason: "malformed packet: will properties"}
 	ErrMalformedSessionPresent                  = Code{Code: 0x81, Reason: "malformed packet: session present"}
 	ErrMalformedReasonCode                      = Code{Code: 0x81, Reason: "malformed packet: reason code"}
+	ErrMalformedChkScheme                       = Code{Code: 0x81, Reason: "malformed packet: Chk scheme"}
 	ErrProtocolViolation                        = Code{Code: 0x82, Reason: "protocol violation"}
 	ErrProtocolViolationProtocolName            = Code{Code: 0x82, Reason: "protocol violation: protocol name"}
 	ErrProtocolViolationProtocolVersion         = Code{Code: 0x82, Reason: "protocol violation: protocol version"}
@@ -149,6 +149,7 @@ var (
 	Err3ServerUnavailable          = Code{Code: 0x03}
 	ErrMalformedUsernameOrPassword = Code{Code: 0x04}
 	Err3NotAuthorized              = Code{Code: 0x05}
+	Err3SignatureInvalid           = Code{Code: 0x06} //PubSubChk
 
 	// V5CodesToV3 maps MQTTv5 Connack reason codes to MQTTv3 return codes.
 	// This is required because MQTTv3 has different return byte specification.
@@ -160,5 +161,6 @@ var (
 		ErrMalformedUsername:          ErrMalformedUsernameOrPassword,
 		ErrMalformedPassword:          ErrMalformedUsernameOrPassword,
 		ErrBadUsernameOrPassword:      Err3NotAuthorized,
+		ErrSignatureInvalid:           Err3SignatureInvalid, //PubSubChk
 	}
 )

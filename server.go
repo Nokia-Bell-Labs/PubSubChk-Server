@@ -6,12 +6,15 @@
 package mqtt
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"slices"
@@ -459,6 +462,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 
 	code := s.validateConnect(cl, pk) // [MQTT-3.1.4-1] [MQTT-3.1.4-2]
 	if code != packets.CodeSuccess {
+		log.Println("INVALID CONNECT")
 		if err := s.SendConnack(cl, code, false, nil); err != nil {
 			return fmt.Errorf("invalid connection send ack: %w", err)
 		}
@@ -467,6 +471,7 @@ func (s *Server) attachClient(cl *Client, listener string) error {
 
 	err = s.hooks.OnConnect(cl, pk)
 	if err != nil {
+
 		return err
 	}
 
@@ -770,16 +775,47 @@ func (s *Server) processConnect(cl *Client, _ packets.Packet) error {
 
 // processPingreq processes a Pingreq packet.
 func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
-	if pk.FixedHeader.Retain {
-		// The retain flag is used as the Chk flag in a PINGREQ packet.
-		// In this case, we'll craft a custom PINGRESP packet to send back.
+	switch pk.FixedHeader.Qos {
+	case 0:
+		return cl.WritePacket(packets.Packet{
+			FixedHeader: packets.FixedHeader{
+				Type: packets.Pingresp, // [MQTT-3.12.4-1]
+			},
+		})
+	case 1:
+		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 1}
+		//mp := new([]byte)
+		proofs := make(map[string][]byte)
+		for _, filter := range cl.State.Subscriptions.GetAll() {
+			log.Println(filter.Filter)
+			proof, err := s.topicTrees[filter.Filter].PkTree.Proof(&extPubKey{pubKey: &cl.Properties.PublicKey})
+			if err != nil {
+				log.Println("ERROR during proving: ", err)
+			}
+			log.Println("Root for topic", filter.Filter, "is", s.topicTrees[filter.Filter].PkRoot)
+			mp, err := SerializeProof(proof)
+			if err != nil {
+				log.Println("ERROR during proof serialization: ", err)
+			}
+			//COMMENTED PART CHECKS DESERIALIZATION AND PROOF VALIDITY
+			// desProof, err := DeserializeProof(mp)
+			// if err != nil {
+			// 	log.Println("ERROR during proof deserialization: ", err)
+			// } else {
+			// 	res, _ := mt.Verify(&extPubKey{pubKey: &cl.Properties.PublicKey}, desProof, s.topicTrees[filter.Filter].PkRoot, nil)
+			// }
+			proofs[filter.Filter] = mp
+		}
+
+		resp := packets.Packet{FixedHeader: fh, Proofs: proofs}
+		return cl.WritePacket(resp)
+
+	case 2:
+		log.Println("MULTIACK")
+		return nil
+	default:
 		return nil
 	}
-	return cl.WritePacket(packets.Packet{
-		FixedHeader: packets.FixedHeader{
-			Type: packets.Pingresp, // [MQTT-3.12.4-1]
-		},
-	})
 }
 
 // Publish publishes a publish packet into the broker as if it were sent from the specified client.
@@ -1342,8 +1378,9 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				td.SubscribersPks = append(td.SubscribersPks, &cl.Properties.PublicKey)
 				block := &extPubKey{pubKey: &cl.Properties.PublicKey}
 				td.SubscribersPkBlocks = append(td.SubscribersPkBlocks, block)
-				// log.Println("Tree size: ", len(td.SubscribersPkBlocks), td.SubscribersPks, td.SubscribersPkBlocks)
-				td.PkTree, err = mt.New(nil, td.SubscribersPkBlocks)
+
+				td.PkTree, err = mt.New(&mt.Config{Mode: mt.ModeTreeBuild},
+					td.SubscribersPkBlocks)
 				if err != nil {
 					return packets.ErrMerkleTreeInizializationFailed
 				}
@@ -1353,7 +1390,33 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				if err != nil {
 					return packets.ErrAggregatePublicKeyFailed
 				}
+
+				subUpdate := packets.SubscribersUpdate{
+					Add: []packets.TopicRequest{
+						{
+							UserID: cl.ID,
+							Topic:  sub.Filter,
+						},
+					},
+				}
+				body, err := json.Marshal(subUpdate)
+				if err != nil {
+					log.Println("Failed to marshal subscribe update:", err)
+					return err
+				}
+				resp, err := http.Post("http://localhost:443/subscribe", "application/json", bytes.NewBuffer(body))
+				if err != nil {
+					log.Println("Failed to create request:", err)
+					return err
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					log.Println("Subscribe over HTTP failed with status:", resp.Status)
+					return err
+				}
+
 				s.topicTrees[sub.Filter] = td
+				log.Println("TopicTrees:", s.topicTrees)
 			}
 
 			if sub.Qos > s.Options.Capabilities.MaximumQos {
@@ -1497,6 +1560,7 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 	if !exists {
 		return packets.ErrChkTopicMismatch
 	}
+	//search for the index of the subscriber's public key
 	idx := slices.IndexFunc(td.SubscribersPks, func(pk *packets.PublicKeyMinSig) bool {
 		return pk != nil && cl.Properties.PublicKey == *pk
 	})
@@ -1507,11 +1571,16 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 		if len(td.SubscribersPks) == 1 {
 			td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
 		}
+		log.Println(td.SubscribersPks, td.SubscribersPkBlocks)
 	}
 	if len(td.SubscribersPks) == 0 {
 		delete(s.topicTrees, filter)
 	} else {
 		var err error
+		td.PkTree, err = mt.New(&mt.Config{Mode: mt.ModeTreeBuild}, td.SubscribersPkBlocks)
+		if err != nil {
+			log.Println("Failed to rebuild Merkle tree:", err)
+		}
 		td.PkRoot = td.PkTree.Root[:]
 		td.AggregatePk, err = aggregate(&td)
 		if err != nil {
@@ -1519,6 +1588,31 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 		}
 		s.topicTrees[filter] = td
 	}
+
+	keyUpdate := packets.SubscribersUpdate{
+		Remove: []packets.TopicRequest{
+			{
+				UserID: cl.ID,
+				Topic:  filter,
+			},
+		},
+	}
+	body, err := json.Marshal(keyUpdate)
+	if err != nil {
+		log.Println("Failed to marshal key update:", err)
+		return err
+	}
+	resp, err := http.Post("http://localhost:443/subscribe", "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		log.Println("Failed to create request:", err)
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Println("Remove public key failed with status:", resp.Status)
+		return err
+	}
+
 	// log.Println("Size of structures:", len(td.SubscribersPks), len(td.SubscribersPkBlocks))
 	return nil
 }
@@ -1942,4 +2036,63 @@ func encodeUint16(val uint16) []byte {
 // Int64toa converts an int64 to a string.
 func Int64toa(v int64) string {
 	return strconv.FormatInt(v, 10)
+}
+
+func SerializeProof(p *mt.Proof) ([]byte, error) {
+	buf := new(bytes.Buffer)
+
+	// Write the number of siblings
+	if err := binary.Write(buf, binary.BigEndian, uint32(len(p.Siblings))); err != nil {
+		return nil, err
+	}
+
+	// Write each sibling: first its length, then its bytes
+	for _, sib := range p.Siblings {
+		if err := binary.Write(buf, binary.BigEndian, uint32(len(sib))); err != nil {
+			return nil, err
+		}
+		if _, err := buf.Write(sib); err != nil {
+			return nil, err
+		}
+	}
+
+	// Write the Path field
+	if err := binary.Write(buf, binary.BigEndian, p.Path); err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
+}
+
+func DeserializeProof(data []byte) (*mt.Proof, error) {
+	buf := bytes.NewReader(data)
+	var numSiblings uint32
+
+	// Read number of siblings
+	if err := binary.Read(buf, binary.BigEndian, &numSiblings); err != nil {
+		return nil, err
+	}
+
+	siblings := make([][]byte, numSiblings)
+	for i := uint32(0); i < numSiblings; i++ {
+		var sibLen uint32
+		if err := binary.Read(buf, binary.BigEndian, &sibLen); err != nil {
+			return nil, err
+		}
+		sib := make([]byte, sibLen)
+		if _, err := buf.Read(sib); err != nil {
+			return nil, err
+		}
+		siblings[i] = sib
+	}
+
+	var path uint32
+	if err := binary.Read(buf, binary.BigEndian, &path); err != nil {
+		return nil, err
+	}
+
+	return &mt.Proof{
+		Siblings: siblings,
+		Path:     path,
+	}, nil
 }

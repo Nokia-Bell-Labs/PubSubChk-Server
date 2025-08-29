@@ -6,10 +6,13 @@ package packets
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,27 +126,28 @@ func (p *Packets) Delete(id string) {
 // types, which allows us to take advantage of various compiler optimizations. It
 // contains a combination of mqtt spec values and internal broker control codes.
 type Packet struct {
-	Connect         ConnectParams // parameters for connect packets (just for organisation)
-	Properties      Properties    // all mqtt v5 packet properties
-	Payload         []byte        // a message/payload for publish packets
-	ReasonCodes     []byte        // one or more reason codes for multi-reason responses (suback, etc)
-	Filters         Subscriptions // a list of subscription filters and their properties (subscribe, unsubscribe)
-	TopicName       string        // the topic a payload is being published to
-	Origin          string        // client id of the client who is issuing the packet (mostly internal use)
-	FixedHeader     FixedHeader   // -
-	Created         int64         // unix timestamp indicating time packet was created/received on the server
-	Expiry          int64         // unix timestamp indicating when the packet will expire and should be deleted
-	Mods            Mods          // internal broker control values for controlling certain mqtt v5 compliance
-	PacketID        uint16        // packet id for the packet (publish, qos, etc)
-	ProtocolVersion byte          // protocol version of the client the packet belongs to
-	SessionPresent  bool          // session existed for connack
-	ReasonCode      byte          // reason code for a packet response (acks, etc)
-	ReservedBit     byte          // reserved, do not use (except in testing)
-	Ignore          bool          // if true, do not perform any message forwarding operations
-	Chk             bool          // verifiable properties //PubSubChk
-	PublicKey       []byte        // the public key of the client, if applicable (used for PubSubChk)
-	Clock           uint16        // the vector clock of the client, if applicable (used for PubSubChk)
-	Signature       []byte        // the signature of the client, if applicable (used for PubSubChk)
+	Connect         ConnectParams     // parameters for connect packets (just for organisation)
+	Properties      Properties        // all mqtt v5 packet properties
+	Payload         []byte            // a message/payload for publish packets
+	ReasonCodes     []byte            // one or more reason codes for multi-reason responses (suback, etc)
+	Filters         Subscriptions     // a list of subscription filters and their properties (subscribe, unsubscribe)
+	TopicName       string            // the topic a payload is being published to
+	Origin          string            // client id of the client who is issuing the packet (mostly internal use)
+	FixedHeader     FixedHeader       // -
+	Created         int64             // unix timestamp indicating time packet was created/received on the server
+	Expiry          int64             // unix timestamp indicating when the packet will expire and should be deleted
+	Mods            Mods              // internal broker control values for controlling certain mqtt v5 compliance
+	PacketID        uint16            // packet id for the packet (publish, qos, etc)
+	ProtocolVersion byte              // protocol version of the client the packet belongs to
+	SessionPresent  bool              // session existed for connack
+	ReasonCode      byte              // reason code for a packet response (acks, etc)
+	ReservedBit     byte              // reserved, do not use (except in testing)
+	Ignore          bool              // if true, do not perform any message forwarding operations
+	Chk             bool              // verifiable properties //PubSubChk
+	PublicKey       []byte            // the public key of the client, if applicable (used for PubSubChk)
+	Clock           uint16            // the vector clock of the client, if applicable (used for PubSubChk)
+	Signature       []byte            // the signature of the client, if applicable (used for PubSubChk)
+	Proofs          map[string][]byte // the merkle proofs, if applicable (used for PubSubChk)
 }
 
 // Mods specifies certain values required for certain mqtt v5 compliance within packet encoding/decoding.
@@ -579,8 +583,36 @@ func (pk *Packet) ConnectValidate() Code {
 		return ErrProtocolViolationWillFlagSurplusRetain // [MQTT-3.1.2-13]
 	}
 
-	if pk.Connect.ChkFlag && !new(SignatureMinSig).VerifyCompressed(pk.Connect.Signature, true, pk.Connect.PublicKey, true, pk.Connect.PublicKey, []byte(DST)) {
-		return ErrSignatureInvalid //PubSubChk
+	if pk.Connect.ChkFlag {
+		if !new(SignatureMinSig).VerifyCompressed(pk.Connect.Signature, true, pk.Connect.PublicKey, true, pk.Connect.PublicKey, []byte(DST)) {
+			return ErrSignatureInvalid //PubSubChk
+		}
+
+		keyUpdate := KeyUpdate{
+			Add: []KeyRequest{
+				{
+					UserID:    pk.Connect.ClientIdentifier,
+					PublicKey: base64.StdEncoding.EncodeToString(pk.Connect.PublicKey),
+					PoP:       base64.StdEncoding.EncodeToString(pk.Connect.Signature),
+				},
+			},
+		}
+		body, err := json.Marshal(keyUpdate)
+		if err != nil {
+			log.Println("Failed to marshal key update:", err)
+			return ErrMalformedBadProperty
+		}
+		resp, err := http.Post("http://localhost:443/register", "application/json", bytes.NewBuffer(body))
+		if err != nil {
+			log.Println("Failed to create request:", err)
+			return ErrMalformedBadProperty
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			log.Println("Register public key failed with status:", resp.Status)
+			return ErrMalformedBadProperty
+		}
+
 	}
 
 	return CodeSuccess
@@ -718,7 +750,25 @@ func (pk *Packet) PingreqDecode(buf []byte) error {
 
 // PingrespEncode encodes a Pingresp packet.
 func (pk *Packet) PingrespEncode(buf *bytes.Buffer) error {
+	nb := mempool.GetBuffer()
+	defer mempool.PutBuffer(nb)
+
+	switch pk.FixedHeader.Qos {
+	case 1:
+		// remaining := 0
+		for topic, proof := range pk.Proofs {
+			topicBytes := encodeString(topic)
+			nb.Write(topicBytes)
+			proofBytes := encodeBytes(proof)
+			nb.Write(proofBytes)
+			// remaining += len(proofBytes)
+		}
+		pk.FixedHeader.Remaining = nb.Len()
+	case 2:
+		log.Println("Multiack response in the works...")
+	}
 	pk.FixedHeader.Encode(buf)
+	buf.Write(nb.Bytes())
 	return nil
 }
 
@@ -876,7 +926,6 @@ func (pk *Packet) encodePubAckRelRecComp(buf *bytes.Buffer) error {
 func (pk *Packet) decodePubAckRelRecComp(buf []byte) error {
 	var offset int
 	var err error
-	log.Println("Remaining Buffer:", buf[offset:], len(buf[offset:]))
 
 	pk.PacketID, offset, err = decodeUint16(buf, offset)
 	if err != nil {
@@ -1329,4 +1378,22 @@ func (pk *Packet) AuthValidate() Code {
 // FormatID returns the PacketID field as a decimal integer.
 func (pk *Packet) FormatID() string {
 	return strconv.FormatUint(uint64(pk.PacketID), 10)
+}
+
+type KeyUpdate struct {
+	Add    []KeyRequest `json:"add"`
+	Remove []KeyRequest `json:"remove"`
+}
+type KeyRequest struct {
+	UserID    string `json:"user_id"` //H(pk)
+	PublicKey string `json:"public_key"`
+	PoP       string `json:"pop"` //optional in PKI mode
+}
+type SubscribersUpdate struct {
+	Add    []TopicRequest `json:"add"`
+	Remove []TopicRequest `json:"remove"`
+}
+type TopicRequest struct {
+	UserID string `json:"user_id"`
+	Topic  string `json:"topic"`
 }
