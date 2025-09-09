@@ -142,27 +142,33 @@ type Options struct {
 // Server is an MQTT broker server. It should be created with server.New()
 // in order to ensure all the internal fields are correctly populated.
 type Server struct {
-	Options      *Options                                                                // configurable server options
-	Listeners    *listeners.Listeners                                                    // listeners are network interfaces which listen for new connections
-	Clients      *Clients                                                                // clients known to the broker
-	Topics       *TopicsIndex                                                            // an index of topic filter subscriptions and retained messages
-	Info         *system.Info                                                            // values about the server commonly known as $SYS topics
-	loop         *loop                                                                   // loop contains tickers for the system event loop
-	done         chan bool                                                               // indicate that the server is ending
-	Log          *slog.Logger                                                            // minimal no-alloc logger
-	hooks        *Hooks                                                                  // hooks contains hooks for extra functionality such as auth and persistent storage
-	inlineClient *Client                                                                 // inlineClient is a special client used for inline subscriptions and inline Publish
-	topicTrees   map[string]TopicData                                                    // contains a map topic string-> all properties related to PubSubChk
-	multiAcks    map[packets.PublicKeyMinSig]map[uint16]packets.AggregatePublicKeyMinSig // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
+	Options      *Options                                             // configurable server options
+	Listeners    *listeners.Listeners                                 // listeners are network interfaces which listen for new connections
+	Clients      *Clients                                             // clients known to the broker
+	Topics       *TopicsIndex                                         // an index of topic filter subscriptions and retained messages
+	Info         *system.Info                                         // values about the server commonly known as $SYS topics
+	loop         *loop                                                // loop contains tickers for the system event loop
+	done         chan bool                                            // indicate that the server is ending
+	Log          *slog.Logger                                         // minimal no-alloc logger
+	hooks        *Hooks                                               // hooks contains hooks for extra functionality such as auth and persistent storage
+	inlineClient *Client                                              // inlineClient is a special client used for inline subscriptions and inline Publish
+	topicTrees   map[string]TopicData                                 // contains a map topic string-> all properties related to PubSubChk
+	multiAcks    map[string]map[packets.PublicKeyMinSig]MultiAcksData // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
 }
 
 // PubSubChk
 type TopicData struct {
 	SubscribersPks      []*packets.PublicKeyMinSig //TODO store this list already as DataBlock, for direct merkle tree generation?
-	AggregatePk         packets.AggregatePublicKeyMinSig
+	AggregatePk         *packets.AggregatePublicKeyMinSig
 	PkRoot              []byte //not needed
 	PkTree              *mt.MerkleTree
 	SubscribersPkBlocks []mt.DataBlock // compressed pks
+}
+type MultiAcksData struct {
+	//	AggSignature map[uint16]packets.AggregateSignatureMinSig //PubSubChk data structure containing multiacks for each clock index not yet requested
+	//no need to save the aggsig and update every time. Just aggregate on demand.
+	Signatures map[uint16][]*packets.SignatureMinSig
+	PublicKeys map[uint16][]*packets.PublicKeyMinSig
 }
 
 // loop contains interval tickers for the system events loop.
@@ -228,7 +234,8 @@ func New(opts *Options) *Server {
 		hooks: &Hooks{
 			Log: opts.Logger,
 		},
-		topicTrees: make(map[string]TopicData), // PubSubChk - initialize the topic trees map
+		topicTrees: make(map[string]TopicData),                                 // PubSubChk - initialize the topic trees map
+		multiAcks:  make(map[string]map[packets.PublicKeyMinSig]MultiAcksData), // PubSubChk - initialize the multiAcks map
 	}
 
 	if s.Options.InlineClient {
@@ -786,8 +793,8 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 1}
 		//mp := new([]byte)
 		proofs := make(map[string][]byte)
+		log.Println("Pingreq with QoS 1 has no arguments - sending all proofs")
 		for _, filter := range cl.State.Subscriptions.GetAll() {
-			log.Println(filter.Filter)
 			proof, err := s.topicTrees[filter.Filter].PkTree.Proof(&extPubKey{pubKey: &cl.Properties.PublicKey})
 			if err != nil {
 				log.Println("ERROR during proving: ", err)
@@ -811,8 +818,38 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 		return cl.WritePacket(resp)
 
 	case 2:
-		log.Println("MULTIACK")
-		return nil
+		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 2}
+		log.Println("Multiackreq received")
+		sigs := make(map[string]packets.Multiack) //topic -> multiack
+		if len(pk.Filters) == 0 {
+			log.Println("Multiack for all topics to be implemented")
+			//TODO: assign all topics published to pk.Filters
+		}
+		for _, topic := range pk.Filters { //TODO: Parse filters at decode time
+			aggsig := new(packets.AggregateSignatureMinSig)
+			clock := pk.Signatures[topic.Filter].Clock
+			if aggsig.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].Signatures[clock], false) {
+				log.Println("Sig:", aggsig.ToAffine().Compress())
+				// log.Println("There are", len(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock]), "PK parts:")
+				// for _, k := range s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock] {
+				// 	log.Println("Pk part:", k.Compress())
+				// }
+
+				// log.Println("Pk:", s.topicTrees[topic.Filter].AggregatePk.ToAffine().Compress())
+				test := new(packets.AggregatePublicKeyMinSig)
+				_ = test.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock], false)
+				// test2 := test.ToAffine()
+				// log.Println("Pk2:", test2.Compress())
+				// data := append([]byte("Please all acknowledge this message!"), encodeUint16(1)...)
+				// log.Println("Data:", data)
+				// isValid := aggsig.ToAffine().Verify(true, test2, false, data, []byte(DST))
+				// log.Println("Multiack signature valid?", isValid)
+				sigs[topic.Filter] = packets.Multiack{Clock: clock, Signature: aggsig.ToAffine().Compress()}
+			}
+		}
+		resp := packets.Packet{FixedHeader: fh, PacketID: pk.PacketID, Signatures: sigs}
+
+		return cl.WritePacket(resp)
 	default:
 		return nil
 	}
@@ -936,7 +973,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		return s.DisconnectClient(cl, packets.ErrReceiveMaximum) // ~[MQTT-3.3.4-7] ~[MQTT-3.3.4-8]
 	}
 
-	if pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
+	if cl.Properties.Chk && pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
 		return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
 	} else {
 		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
@@ -1022,7 +1059,11 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		atomic.AddInt64(&s.Info.Inflight, 1)
 		s.hooks.OnQosPublish(cl, ack, ack.Created, 0)
 	}
-
+	if cl.Properties.PublicKey != (packets.PublicKeyMinSig{}) {
+		if s.multiAcks[pk.TopicName] == nil {
+			s.multiAcks[pk.TopicName] = make(map[packets.PublicKeyMinSig]MultiAcksData)
+		}
+	}
 	err = cl.WritePacket(ack)
 	if err != nil {
 		return err
@@ -1035,7 +1076,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		cl.State.Inflight.IncreaseReceiveQuota()
 		s.hooks.OnQosComplete(cl, ack)
 	}
-
+	// s.multiAcks[pk.TopicName][cl.Properties.PublicKey].Signatures[pk.Clock]
 	s.publishToSubscribers(pk)
 	s.hooks.OnPublished(cl, pk)
 
@@ -1235,25 +1276,43 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 	if !ok {
 		return nil // omit, but would be packets.ErrPacketIdentifierNotFound
 	}
-	log.Println("Puback packet:")
 	if pk.Chk {
-		//TODO verify signature
 		data := append(publish.Payload, encodeUint16(publish.Clock)...)
-		// log.Println("Puback Signature:", pk.Signature)
-		// log.Println("Puback PublicKey:", cl.Properties.PublicKey.Compress())
-		// log.Println("Publish payload:", publish.Payload)
-		// log.Println("Publish clock:", publish.Clock)
-		isValid := new(packets.SignatureMinSig).VerifyCompressed(pk.Signature, false, cl.Properties.PublicKey.Compress(), false, data, []byte(DST))
-		log.Println("Puback signature is valid?", isValid)
 
-		// temp := new(packets.PublicKeyMinSig).Uncompress(pk.PublicKey)
-		// if s.multiAcks[*temp][pk.PacketID] == (packets.AggregatePublicKeyMinSig{}) {
-		// 	//initialize the aggregate pubkey with one pk
-		// 	// s.multiAcks[*temp][pk.PacketID] = new(packets.AggregatePublicKeyMinSig).AggregateCompressed([]packets.PublicKeyMinSig{temp}, false)
-		// } else {
-		// 	//aggregate all the public keys
+		isValid := new(packets.SignatureMinSig).VerifyCompressed(pk.Signature, false, cl.Properties.PublicKey.Compress(), false, data, []byte(DST))
+		log.Println("Puback signature is ", isValid)
+		if !isValid {
+			log.Println("ERROR: Puback signature is invalid")
+			return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
+		}
+		uncompressedPubKey := *new(packets.PublicKeyMinSig).Uncompress(publish.PublicKey)
+		// Ensure the MultiAcksData map is initialized for this topic and public key
+		m, exists := s.multiAcks[publish.TopicName][uncompressedPubKey]
+		if !exists {
+			m = MultiAcksData{
+				Signatures: make(map[uint16][]*packets.SignatureMinSig),
+				PublicKeys: make(map[uint16][]*packets.PublicKeyMinSig),
+			}
+			s.multiAcks[publish.TopicName][uncompressedPubKey] = m
+		}
+		sig := m.Signatures[publish.Clock]
+		pks := m.PublicKeys[publish.Clock]
+		// if len(sig) == 0 {
+		// 	log.Println("len is 0")
+		// 	sig = make([]*packets.SignatureMinSig, 0)
+		// 	pks = make([]*packets.PublicKeyMinSig, 0)
 		// }
-		//TODO: remember to delete from this data structure once sent to publisher
+		sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
+		pks = append(pks, &cl.Properties.PublicKey)
+		s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock] = sig
+		s.multiAcks[publish.TopicName][uncompressedPubKey].PublicKeys[publish.Clock] = pks
+
+		log.Println("New PK:", cl.Properties.PublicKey.Compress())
+		aggtest := new(packets.AggregateSignatureMinSig)
+		_ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
+		log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
+
+		//TODO remove subscriber from list of missing acks?
 
 	}
 
@@ -1366,7 +1425,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 			if cl.Properties.Chk { //PubSubChk
 				td, exists := s.topicTrees[sub.Filter]
 				if !exists {
-					td.AggregatePk = *new(packets.AggregatePublicKeyMinSig)
+					td.AggregatePk = new(packets.AggregatePublicKeyMinSig)
 					// the first block is a dummy block so that the tree generation does not give error
 					td.SubscribersPkBlocks = dummyBlock()
 					s.topicTrees[sub.Filter] = td
@@ -1416,7 +1475,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				}
 
 				s.topicTrees[sub.Filter] = td
-				log.Println("TopicTrees:", s.topicTrees)
+				// log.Println("TopicTrees:", s.topicTrees)
 			}
 
 			if sub.Qos > s.Options.Capabilities.MaximumQos {
@@ -1464,11 +1523,11 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 	return nil
 }
 
-func aggregate(td *TopicData) (packets.AggregatePublicKeyMinSig, error) {
+func aggregate(td *TopicData) (*packets.AggregatePublicKeyMinSig, error) {
 	keys := td.SubscribersPks
 	agg := td.AggregatePk
 	if !agg.Aggregate(keys, true) {
-		return packets.AggregatePublicKeyMinSig{}, packets.ErrAggregatePublicKeyFailed
+		return nil, packets.ErrAggregatePublicKeyFailed
 	}
 	return agg, nil
 }
@@ -1571,7 +1630,7 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 		if len(td.SubscribersPks) == 1 {
 			td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
 		}
-		log.Println(td.SubscribersPks, td.SubscribersPkBlocks)
+
 	}
 	if len(td.SubscribersPks) == 0 {
 		delete(s.topicTrees, filter)
