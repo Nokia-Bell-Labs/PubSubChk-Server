@@ -1280,7 +1280,7 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 		data := append(publish.Payload, encodeUint16(publish.Clock)...)
 
 		isValid := new(packets.SignatureMinSig).VerifyCompressed(pk.Signature, false, cl.Properties.PublicKey.Compress(), false, data, []byte(DST))
-		log.Println("Puback signature is ", isValid)
+		// log.Println("Puback signature is ", isValid)
 		if !isValid {
 			log.Println("ERROR: Puback signature is invalid")
 			return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
@@ -1307,10 +1307,10 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 		s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock] = sig
 		s.multiAcks[publish.TopicName][uncompressedPubKey].PublicKeys[publish.Clock] = pks
 
-		log.Println("New PK:", cl.Properties.PublicKey.Compress())
+		// log.Println("New PK:", cl.Properties.PublicKey.Compress())
 		aggtest := new(packets.AggregateSignatureMinSig)
 		_ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
-		log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
+		// log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
 
 		//TODO remove subscriber from list of missing acks?
 

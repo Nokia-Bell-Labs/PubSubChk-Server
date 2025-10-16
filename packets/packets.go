@@ -853,9 +853,9 @@ func (pk *Packet) PublishDecode(buf []byte) error {
 		offset += n
 	}
 	if pk.Chk {
-		log.Println("PubSubChk Publish received!")
+		// log.Println("PubSubChk Publish received!")
 		pk.Clock, offset, err = decodeUint16(buf, offset)
-		log.Println("PubSubChk Clock:", pk.Clock)
+		// log.Println("PubSubChk Clock:", pk.Clock)
 		if err != nil {
 			return fmt.Errorf("%s: %w", err, ErrMalformedClock)
 		}
