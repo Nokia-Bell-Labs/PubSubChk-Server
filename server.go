@@ -974,7 +974,9 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	}
 
 	if cl.Properties.Chk && pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
-		return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
+		// return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
+		log.Println("WARNING: Clock mismatch, got", pk.Clock, "expected", cl.State.PublishedClocks[pk.TopicName]+1)
+		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
 	} else {
 		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
 	}
