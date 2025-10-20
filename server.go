@@ -1465,7 +1465,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 					log.Println("Failed to marshal subscribe update:", err)
 					return err
 				}
-				resp, err := http.Post("http://localhost:443/subscribe", "application/json", bytes.NewBuffer(body))
+				resp, err := http.Post("http://localhost:8443/subscribe", "application/json", bytes.NewBuffer(body))
 				if err != nil {
 					log.Println("Failed to create request:", err)
 					return err
@@ -1663,7 +1663,7 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 		log.Println("Failed to marshal key update:", err)
 		return err
 	}
-	resp, err := http.Post("http://localhost:443/subscribe", "application/json", bytes.NewBuffer(body))
+	resp, err := http.Post("http://localhost:8443/subscribe", "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		log.Println("Failed to create request:", err)
 		return err

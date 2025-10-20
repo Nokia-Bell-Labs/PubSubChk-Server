@@ -5,3 +5,4 @@ cmd/mqtt
 vendor
 mqtt
 *.exe
+main

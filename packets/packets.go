@@ -604,7 +604,7 @@ func (pk *Packet) ConnectValidate() Code {
 			log.Println("Failed to marshal key update:", err)
 			return ErrMalformedBadProperty
 		}
-		resp, err := http.Post("http://localhost:443/register", "application/json", bytes.NewBuffer(body))
+		resp, err := http.Post("http://localhost:8443/register", "application/json", bytes.NewBuffer(body))
 		if err != nil {
 			log.Println("Failed to create request:", err)
 			return ErrMalformedBadProperty
