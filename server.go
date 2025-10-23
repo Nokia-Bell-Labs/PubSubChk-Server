@@ -7,6 +7,7 @@ package mqtt
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/mochi-mqtt/server/v2/system"
+	"github.com/mochi-mqtt/server/v2/tracetest"
 	mt "github.com/txaty/go-merkletree"
 
 	"log/slog"
@@ -69,6 +71,8 @@ type Capabilities struct {
 	RetainAvailable              byte            `yaml:"retain_available" json:"retain_available"`                 // support of retain messages
 	WildcardSubAvailable         byte            `yaml:"wildcard_sub_available" json:"wildcard_sub_available"`     // support of wildcard subscriptions
 	SubIDAvailable               byte            `yaml:"sub_id_available" json:"sub_id_available"`                 // support of subscription identifiers
+	SkipSigValidation            bool            `yaml:"skip_sig_validation" json:"skip_sig_validation"`           //PubSubChk
+	TTPAddress                   string          `yaml:"ttp_address" json:"ttp_address"`                           //PubSubChk
 }
 
 // NewDefaultServerCapabilities defines the default features and capabilities provided by the server.
@@ -80,15 +84,17 @@ func NewDefaultServerCapabilities() *Capabilities {
 		MaximumSessionExpiryInterval: math.MaxUint32, // maximum number of seconds to keep disconnected sessions
 		MaximumPacketSize:            0,              // no maximum packet size
 		maximumPacketID:              math.MaxUint16,
-		ReceiveMaximum:               1024,           // maximum number of concurrent qos messages per client
-		MaximumInflight:              1024 * 8,       // maximum number of qos > 0 messages can be stored
-		TopicAliasMaximum:            math.MaxUint16, // maximum topic alias value
-		SharedSubAvailable:           1,              // shared subscriptions are available
-		MinimumProtocolVersion:       3,              // minimum supported mqtt version (3.0.0)
-		MaximumQos:                   2,              // maximum qos value available to clients
-		RetainAvailable:              1,              // retain messages is available
-		WildcardSubAvailable:         1,              // wildcard subscriptions are available
-		SubIDAvailable:               1,              // subscription identifiers are available
+		ReceiveMaximum:               1024,                    // maximum number of concurrent qos messages per client
+		MaximumInflight:              1024 * 8,                // maximum number of qos > 0 messages can be stored
+		TopicAliasMaximum:            math.MaxUint16,          // maximum topic alias value
+		SharedSubAvailable:           1,                       // shared subscriptions are available
+		MinimumProtocolVersion:       3,                       // minimum supported mqtt version (3.0.0)
+		MaximumQos:                   2,                       // maximum qos value available to clients
+		RetainAvailable:              1,                       // retain messages is available
+		WildcardSubAvailable:         1,                       // wildcard subscriptions are available
+		SubIDAvailable:               1,                       // subscription identifiers are available
+		SkipSigValidation:            false,                   //PubSubChk
+		TTPAddress:                   "http://localhost:8443", //PubSubChk
 	}
 }
 
@@ -226,6 +232,7 @@ func New(opts *Options) *Server {
 			willDelayed:    packets.NewPackets(),
 		},
 		Options: opts,
+
 		Info: &system.Info{
 			Version: Version,
 			Started: time.Now().Unix(),
@@ -242,7 +249,9 @@ func New(opts *Options) *Server {
 		s.inlineClient = s.NewClient(nil, LocalListener, InlineClientId, true)
 		s.Clients.Add(s.inlineClient)
 	}
-
+	if s.Options.Capabilities.SkipSigValidation {
+		log.Println("BLS FastPath enabled")
+	}
 	return s
 }
 
@@ -583,7 +592,37 @@ func (s *Server) validateConnect(cl *Client, pk packets.Packet) packets.Code {
 	if code != packets.CodeSuccess {
 		return code
 	}
+	if pk.Connect.ChkFlag {
+		if !new(packets.SignatureMinSig).VerifyCompressed(pk.Connect.Signature, true, pk.Connect.PublicKey, true, pk.Connect.PublicKey, []byte(DST)) {
+			return packets.ErrSignatureInvalid //PubSubChk
+		}
 
+		keyUpdate := packets.KeyUpdate{
+			Add: []packets.KeyRequest{
+				{
+					UserID:    pk.Connect.ClientIdentifier,
+					PublicKey: base64.StdEncoding.EncodeToString(pk.Connect.PublicKey),
+					PoP:       base64.StdEncoding.EncodeToString(pk.Connect.Signature),
+				},
+			},
+		}
+		body, err := json.Marshal(keyUpdate)
+		if err != nil {
+			log.Println("Failed to marshal key update:", err)
+			return packets.ErrMalformedBadProperty
+		}
+		resp, err := http.Post(fmt.Sprintf("%s/register", s.Options.Capabilities.TTPAddress), "application/json", bytes.NewBuffer(body))
+		if err != nil {
+			log.Println("Failed to create request:", err)
+			return packets.ErrMalformedBadProperty
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			log.Println("Register public key failed with status:", resp.Status)
+			return packets.ErrMalformedBadProperty
+		}
+
+	}
 	if cl.Properties.ProtocolVersion < 5 && !pk.Connect.Clean && pk.Connect.ClientIdentifier == "" {
 		return packets.ErrUnspecifiedError
 	}
@@ -719,6 +758,7 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	case packets.Pingreq:
 		err = s.processPingreq(cl, pk)
 	case packets.Publish:
+		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvStarted, "broker", uint64(pk.PacketID))
 		code := pk.PublishValidate(s.Options.Capabilities.TopicAliasMaximum)
 		if code != packets.CodeSuccess {
 			return code
@@ -972,14 +1012,16 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	if atomic.LoadInt32(&cl.State.Inflight.receiveQuota) == 0 {
 		return s.DisconnectClient(cl, packets.ErrReceiveMaximum) // ~[MQTT-3.3.4-7] ~[MQTT-3.3.4-8]
 	}
-
-	if cl.Properties.Chk && pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
-		// return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
-		log.Println("WARNING: Clock mismatch, got", pk.Clock, "expected", cl.State.PublishedClocks[pk.TopicName]+1)
-		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
-	} else {
-		cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkStarted, "broker", uint64(pk.PacketID))
+	if cl.Properties.Chk && !s.Options.Capabilities.SkipSigValidation {
+		if pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
+			// return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
+			log.Println("WARNING: Clock mismatch, got", pk.Clock, "expected", cl.State.PublishedClocks[pk.TopicName]+1)
+			// cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
+		}
 	}
+	cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkDone, "broker", uint64(pk.PacketID))
 
 	if !cl.Net.Inline && !s.hooks.OnACLCheck(cl, pk.TopicName, true) {
 		if pk.FixedHeader.Qos == 0 {
@@ -1081,7 +1123,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	// s.multiAcks[pk.TopicName][cl.Properties.PublicKey].Signatures[pk.Clock]
 	s.publishToSubscribers(pk)
 	s.hooks.OnPublished(cl, pk)
-
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvDone, cl.ID, uint64(pk.PacketID))
 	return nil
 }
 
@@ -1465,7 +1507,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 					log.Println("Failed to marshal subscribe update:", err)
 					return err
 				}
-				resp, err := http.Post("http://localhost:8443/subscribe", "application/json", bytes.NewBuffer(body))
+				resp, err := http.Post(fmt.Sprintf("%s/subscribe", s.Options.Capabilities.TTPAddress), "application/json", bytes.NewBuffer(body))
 				if err != nil {
 					log.Println("Failed to create request:", err)
 					return err
@@ -1663,7 +1705,7 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 		log.Println("Failed to marshal key update:", err)
 		return err
 	}
-	resp, err := http.Post("http://localhost:8443/subscribe", "application/json", bytes.NewBuffer(body))
+	resp, err := http.Post(fmt.Sprintf("%s/subscribe", s.Options.Capabilities.TTPAddress), "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		log.Println("Failed to create request:", err)
 		return err

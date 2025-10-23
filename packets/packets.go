@@ -6,18 +6,17 @@ package packets
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mochi-mqtt/server/v2/mempool"
+	"github.com/mochi-mqtt/server/v2/tracetest"
 )
 
 // All valid packet types and their packet identifiers.
@@ -144,6 +143,7 @@ type Packet struct {
 	ReservedBit     byte                // reserved, do not use (except in testing)
 	Ignore          bool                // if true, do not perform any message forwarding operations
 	Chk             bool                // (TODO Check if used) verifiable properties //PubSubChk
+	SkipValidation  bool                // if true, skip signature validation (speed/security tradeoff) //PubSubChk
 	PublicKey       []byte              // the public key of the client (used for PubSubChk connect)
 	Clock           uint16              // the vector clock of the client, if applicable (used for PubSubChk publish)
 	Signature       []byte              // the signature of the client, if applicable (used for PubSubChk)
@@ -585,38 +585,6 @@ func (pk *Packet) ConnectValidate() Code {
 		return ErrProtocolViolationWillFlagSurplusRetain // [MQTT-3.1.2-13]
 	}
 
-	if pk.Connect.ChkFlag {
-		if !new(SignatureMinSig).VerifyCompressed(pk.Connect.Signature, true, pk.Connect.PublicKey, true, pk.Connect.PublicKey, []byte(DST)) {
-			return ErrSignatureInvalid //PubSubChk
-		}
-
-		keyUpdate := KeyUpdate{
-			Add: []KeyRequest{
-				{
-					UserID:    pk.Connect.ClientIdentifier,
-					PublicKey: base64.StdEncoding.EncodeToString(pk.Connect.PublicKey),
-					PoP:       base64.StdEncoding.EncodeToString(pk.Connect.Signature),
-				},
-			},
-		}
-		body, err := json.Marshal(keyUpdate)
-		if err != nil {
-			log.Println("Failed to marshal key update:", err)
-			return ErrMalformedBadProperty
-		}
-		resp, err := http.Post("http://localhost:8443/register", "application/json", bytes.NewBuffer(body))
-		if err != nil {
-			log.Println("Failed to create request:", err)
-			return ErrMalformedBadProperty
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			log.Println("Register public key failed with status:", resp.Status)
-			return ErrMalformedBadProperty
-		}
-
-	}
-
 	return CodeSuccess
 }
 
@@ -875,6 +843,7 @@ func (pk *Packet) PublishDecode(buf []byte) error {
 
 // PublishValidate validates a publish packet.
 func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvChkMetadataStarted, "broker", uint64(pk.PacketID))
 	if pk.FixedHeader.Qos > 0 && pk.PacketID == 0 {
 		return ErrProtocolViolationNoPacketID // [MQTT-2.2.1-3] [MQTT-2.2.1-4]
 	}
@@ -902,12 +871,15 @@ func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
 	if len(pk.Properties.SubscriptionIdentifier) > 0 {
 		return ErrProtocolViolationSurplusSubID // [MQTT-3.3.4-6]
 	}
-	if pk.Chk {
+	if pk.Chk && !pk.SkipValidation {
+		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishSigValidationStarted, "broker", uint64(pk.PacketID))
 		data := append(append(pk.Payload, pk.PublicKey...), encodeUint16(pk.Clock)...)
 		if !new(SignatureMinSig).VerifyCompressed(pk.Signature, true, pk.PublicKey, true, data, []byte(DST)) {
 			return ErrSignatureInvalid //PubSubChk
 		}
+		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishSigValidationDone, "broker", uint64(pk.PacketID))
 	}
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvChkMetadataDone, "broker", uint64(pk.PacketID))
 
 	return CodeSuccess
 }
