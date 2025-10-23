@@ -22,13 +22,14 @@ func main() {
 	tcpAddr := flag.String("tcp", ":1883", "network address for TCP listener")
 	wsAddr := flag.String("ws", ":1882", "network address for Websocket listener")
 	infoAddr := flag.String("info", ":8080", "network address for web info dashboard listener")
-	out := flag.String("out", "broker_trace", "The trace output file (default trace.bin)")
+	out := flag.String("out", "cmd/results/broker_trace", "The trace output file (default trace.bin)")
 	chk := flag.Bool("chk", false, "Enable signature checking")
 	flag.Parse()
+	log.Println(*tcpAddr, *out, "chk:", *chk)
 	if *chk {
 		*out = *out + "_chk"
 	}
-	*out = "cmd/results/" + *out + ".bin"
+	*out = *out + ".bin"
 	if err := tracetest.StartFile(*out, 100<<20); err != nil {
 		log.Fatalf("trace start: %v", err)
 	}
@@ -42,7 +43,7 @@ func main() {
 		done <- true
 	}()
 
-	configBytes, err := os.ReadFile("cmd/config.yaml")
+	configBytes, err := os.ReadFile("../PubSubChk-Server/cmd/config.yaml")
 	if err != nil {
 		log.Fatal(err)
 	}

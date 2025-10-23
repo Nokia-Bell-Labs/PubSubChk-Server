@@ -6,3 +6,5 @@ vendor
 mqtt
 *.exe
 main
+*.bin
+*.csv

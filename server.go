@@ -759,7 +759,7 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	case packets.Pingreq:
 		err = s.processPingreq(cl, pk)
 	case packets.Publish:
-		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvStarted, "broker", uint64(pk.PacketID))
+		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvStarted, "brkr", uint64(pk.PacketID))
 		code := pk.PublishValidate(s.Options.Capabilities.TopicAliasMaximum)
 		if code != packets.CodeSuccess {
 			return code
@@ -1013,7 +1013,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	if atomic.LoadInt32(&cl.State.Inflight.receiveQuota) == 0 {
 		return s.DisconnectClient(cl, packets.ErrReceiveMaximum) // ~[MQTT-3.3.4-7] ~[MQTT-3.3.4-8]
 	}
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkStarted, "broker", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkStarted, "brkr", uint64(pk.PacketID))
 	if cl.Properties.Chk && !s.Options.Capabilities.SkipSigValidation {
 		if pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
 			// return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
@@ -1022,7 +1022,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		}
 	}
 	cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkDone, "broker", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkDone, "brkr", uint64(pk.PacketID))
 
 	if !cl.Net.Inline && !s.hooks.OnACLCheck(cl, pk.TopicName, true) {
 		if pk.FixedHeader.Qos == 0 {
@@ -1124,7 +1124,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	// s.multiAcks[pk.TopicName][cl.Properties.PublicKey].Signatures[pk.Clock]
 	s.publishToSubscribers(pk)
 	s.hooks.OnPublished(cl, pk)
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvDone, cl.ID, uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvDone, "brkr", uint64(pk.PacketID))
 	return nil
 }
 
