@@ -6,13 +6,13 @@ package main
 
 import (
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
+	"github.com/mochi-mqtt/server/v2/config"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/tracetest"
@@ -28,7 +28,7 @@ func main() {
 	if *chk {
 		*out = *out + "_chk"
 	}
-	*out = "cmd/results/" + *out + fmt.Sprintf(".bin")
+	*out = "cmd/results/" + *out + ".bin"
 	if err := tracetest.StartFile(*out, 100<<20); err != nil {
 		log.Fatalf("trace start: %v", err)
 	}
@@ -41,16 +41,24 @@ func main() {
 		<-sigs
 		done <- true
 	}()
-	// ops.Capabilities.MaximumMessageExpiryInterval = 10
-	// ops.Capabilities.SkipSigValidation = true
-	server := mqtt.New(nil)
+
+	configBytes, err := os.ReadFile("cmd/config.yaml")
+	if err != nil {
+		log.Fatal(err)
+	}
+	options, err := config.FromBytes(configBytes)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	server := mqtt.New(options)
 	_ = server.AddHook(new(auth.AllowHook), nil)
 
 	tcp := listeners.NewTCP(listeners.Config{
 		ID:      "t1",
 		Address: *tcpAddr,
 	})
-	err := server.AddListener(tcp)
+	err = server.AddListener(tcp)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -262,7 +262,8 @@ func (o *Options) ensureDefaults() {
 	}
 
 	o.Capabilities.maximumPacketID = math.MaxUint16 // spec maximum is 65535
-
+	// o.Capabilities.MaximumClients = math.MaxInt64
+	// log.Println("Setting default capabilities", math.MaxInt64)
 	if o.Capabilities.MaximumInflight == 0 {
 		o.Capabilities.MaximumInflight = 1024 * 8
 	}
