@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/config"
@@ -80,16 +81,22 @@ func main() {
 	tlson := flag.Bool("tls", false, "Enable TLS for TCP listener")
 	async := flag.Bool("async", false, "Enable async signature verification (may improve performance)")
 	filename := flag.String("filename", "", "Configuration file name")
+	memfilename := flag.String("memfilename", "_mem", "Memory log file name suffix")
 	flag.Parse()
 	log.Println(*tcpAddr, *out, "chk:", *chk)
 	if *chk {
 		*out = *out + "_chk"
 	}
-	*out = *out + *filename + ".bin"
-	if err := tracetest.StartFile(*out, 100<<20); err != nil {
+	time_out := *out + *filename + ".bin"
+	mem_out := *out + *memfilename + ".bin"
+	if err := tracetest.StartFile(time_out, 100<<20); err != nil {
 		log.Fatalf("trace start: %v", err)
 	}
-	defer tracetest.Stop(*out)
+	defer tracetest.Stop(time_out)
+	if err := tracetest.StartMemLog(mem_out, 500*time.Millisecond); err != nil {
+		log.Fatalf("StartMemLog: %v", err)
+	}
+	defer tracetest.StopMemLog(mem_out)
 
 	sigs := make(chan os.Signal, 1)
 	done := make(chan bool, 1)
