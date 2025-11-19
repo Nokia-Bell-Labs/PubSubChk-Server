@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -148,18 +149,20 @@ type Options struct {
 // Server is an MQTT broker server. It should be created with server.New()
 // in order to ensure all the internal fields are correctly populated.
 type Server struct {
-	Options      *Options                                             // configurable server options
-	Listeners    *listeners.Listeners                                 // listeners are network interfaces which listen for new connections
-	Clients      *Clients                                             // clients known to the broker
-	Topics       *TopicsIndex                                         // an index of topic filter subscriptions and retained messages
-	Info         *system.Info                                         // values about the server commonly known as $SYS topics
-	loop         *loop                                                // loop contains tickers for the system event loop
-	done         chan bool                                            // indicate that the server is ending
-	Log          *slog.Logger                                         // minimal no-alloc logger
-	hooks        *Hooks                                               // hooks contains hooks for extra functionality such as auth and persistent storage
-	inlineClient *Client                                              // inlineClient is a special client used for inline subscriptions and inline Publish
-	topicTrees   map[string]TopicData                                 // contains a map topic string-> all properties related to PubSubChk
-	multiAcks    map[string]map[packets.PublicKeyMinSig]MultiAcksData // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
+	Options        *Options                                             // configurable server options
+	Listeners      *listeners.Listeners                                 // listeners are network interfaces which listen for new connections
+	Clients        *Clients                                             // clients known to the broker
+	Topics         *TopicsIndex                                         // an index of topic filter subscriptions and retained messages
+	Info           *system.Info                                         // values about the server commonly known as $SYS topics
+	loop           *loop                                                // loop contains tickers for the system event loop
+	done           chan bool                                            // indicate that the server is ending
+	Log            *slog.Logger                                         // minimal no-alloc logger
+	hooks          *Hooks                                               // hooks contains hooks for extra functionality such as auth and persistent storage
+	inlineClient   *Client                                              // inlineClient is a special client used for inline subscriptions and inline Publish
+	topicTrees     map[string]TopicData                                 // contains a map topic string-> all properties related to PubSubChk
+	topicTreesLock sync.RWMutex                                         // ADD THIS - protects topicTrees map
+	multiAcks      map[string]map[packets.PublicKeyMinSig]MultiAcksData // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
+	multiAcksLock  sync.RWMutex                                         // ADD THIS LINE
 }
 
 // PubSubChk
@@ -869,6 +872,8 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 		for _, topic := range pk.Filters { //TODO: Parse filters at decode time
 			aggsig := new(packets.AggregateSignatureMinSig)
 			clock := pk.Signatures[topic.Filter].Clock
+
+			s.multiAcksLock.RLock()
 			if aggsig.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].Signatures[clock], false) {
 				log.Println("Sig:", aggsig.ToAffine().Compress())
 				// log.Println("There are", len(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock]), "PK parts:")
@@ -887,6 +892,7 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 				// log.Println("Multiack signature valid?", isValid)
 				sigs[topic.Filter] = packets.Multiack{Clock: clock, Signature: aggsig.ToAffine().Compress()}
 			}
+			s.multiAcksLock.RUnlock()
 		}
 		resp := packets.Packet{FixedHeader: fh, PacketID: pk.PacketID, Signatures: sigs}
 
@@ -1105,9 +1111,11 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		s.hooks.OnQosPublish(cl, ack, ack.Created, 0)
 	}
 	if cl.Properties.PublicKey != (packets.PublicKeyMinSig{}) {
+		s.multiAcksLock.Lock()
 		if s.multiAcks[pk.TopicName] == nil {
 			s.multiAcks[pk.TopicName] = make(map[packets.PublicKeyMinSig]MultiAcksData)
 		}
+		s.multiAcksLock.Unlock()
 	}
 	err = cl.WritePacket(ack)
 	if err != nil {
@@ -1321,6 +1329,7 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 	if !ok {
 		return nil // omit, but would be packets.ErrPacketIdentifierNotFound
 	}
+
 	if pk.Chk {
 		data := append(publish.Payload, encodeUint16(publish.Clock)...)
 
@@ -1330,8 +1339,14 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 			log.Println("ERROR: Puback signature is invalid")
 			return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
 		}
+
 		uncompressedPubKey := *new(packets.PublicKeyMinSig).Uncompress(publish.PublicKey)
 		// Ensure the MultiAcksData map is initialized for this topic and public key
+
+		// LOCK before accessing multiAcks
+		s.multiAcksLock.Lock()
+		defer s.multiAcksLock.Unlock()
+
 		m, exists := s.multiAcks[publish.TopicName][uncompressedPubKey]
 		if !exists {
 			m = MultiAcksData{
@@ -1340,15 +1355,13 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 			}
 			s.multiAcks[publish.TopicName][uncompressedPubKey] = m
 		}
+
 		sig := m.Signatures[publish.Clock]
 		pks := m.PublicKeys[publish.Clock]
-		// if len(sig) == 0 {
-		// 	log.Println("len is 0")
-		// 	sig = make([]*packets.SignatureMinSig, 0)
-		// 	pks = make([]*packets.PublicKeyMinSig, 0)
-		// }
+
 		sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
 		pks = append(pks, &cl.Properties.PublicKey)
+
 		s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock] = sig
 		s.multiAcks[publish.TopicName][uncompressedPubKey].PublicKeys[publish.Clock] = pks
 
@@ -1356,8 +1369,6 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 		aggtest := new(packets.AggregateSignatureMinSig)
 		_ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
 		// log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
-
-		//TODO remove subscriber from list of missing acks?
 
 	}
 
@@ -1660,6 +1671,9 @@ func (s *Server) processUnsubscribe(cl *Client, pk packets.Packet) error {
 }
 
 func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey packets.PublicKeyMinSig) error {
+	s.topicTreesLock.Lock()
+	defer s.topicTreesLock.Unlock()
+
 	td, exists := s.topicTrees[filter]
 	if !exists {
 		return packets.ErrChkTopicMismatch
@@ -1668,38 +1682,73 @@ func (s *Server) RemoveSubscriberFromTopic(cl *Client, filter string, pubKey pac
 	idx := slices.IndexFunc(td.SubscribersPks, func(pk *packets.PublicKeyMinSig) bool {
 		return pk != nil && cl.Properties.PublicKey == *pk
 	})
-	if idx != -1 {
-		// log.Println("Removing subscriber: ", idx, " from topic: ", filter)
-		td.SubscribersPks = append(td.SubscribersPks[:idx], td.SubscribersPks[idx+1:]...)
-		td.SubscribersPkBlocks = append(td.SubscribersPkBlocks[:idx], td.SubscribersPkBlocks[idx+1:]...)
-		if len(td.SubscribersPks) == 1 {
-			td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
-		}
 
+	if idx == -1 {
+		// Subscriber not found - this is okay, just return
+		return nil
 	}
+
+	// Remove subscriber
+	td.SubscribersPks = append(td.SubscribersPks[:idx], td.SubscribersPks[idx+1:]...)
+	td.SubscribersPkBlocks = append(td.SubscribersPkBlocks[:idx], td.SubscribersPkBlocks[idx+1:]...)
+
+	// If only one subscriber left, add dummy block
+	if len(td.SubscribersPks) == 1 {
+		td.SubscribersPkBlocks = append(dummyBlock(), td.SubscribersPkBlocks...)
+	}
+
+	// If no subscribers left, remove topic
 	if len(td.SubscribersPks) == 0 {
 		delete(s.topicTrees, filter)
-	} else {
-		var err error
-		td.PkTree, err = mt.New(&mt.Config{Mode: mt.ModeTreeBuild}, td.SubscribersPkBlocks)
-		if err != nil {
-			log.Println("Failed to rebuild Merkle tree:", err)
+
+		// Send removal request to TTP
+		keyUpdate := packets.SubscribersUpdate{
+			Remove: []packets.TopicRequest{{UserID: cl.ID, Topic: filter}},
 		}
-		td.PkRoot = td.PkTree.Root[:]
-		td.AggregatePk, err = aggregate(&td)
+		body, err := json.Marshal(keyUpdate)
 		if err != nil {
-			return packets.ErrAggregatePublicKeyFailed
+			log.Println("Failed to marshal key update:", err)
+			return err
 		}
-		s.topicTrees[filter] = td
+
+		resp, err := http.Post(fmt.Sprintf("%s/subscribe", s.Options.Capabilities.TTPAddress), "application/json", bytes.NewBuffer(body))
+		if err != nil {
+			log.Println("Failed to create request:", err)
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			log.Println("Remove public key failed with status:", resp.Status)
+			return err
+		}
+
+		return nil
 	}
 
+	// Rebuild Merkle tree with remaining subscribers
+	// Make a defensive copy of the blocks to prevent race conditions
+	blocksCopy := make([]mt.DataBlock, len(td.SubscribersPkBlocks))
+	copy(blocksCopy, td.SubscribersPkBlocks)
+
+	var err error
+	td.PkTree, err = mt.New(&mt.Config{Mode: mt.ModeTreeBuild}, blocksCopy)
+	if err != nil {
+		log.Println("Failed to rebuild Merkle tree:", err)
+		return err
+	}
+
+	td.PkRoot = td.PkTree.Root[:]
+	td.AggregatePk, err = aggregate(&td)
+	if err != nil {
+		return packets.ErrAggregatePublicKeyFailed
+	}
+
+	s.topicTrees[filter] = td
+
+	// Send removal request to TTP
 	keyUpdate := packets.SubscribersUpdate{
-		Remove: []packets.TopicRequest{
-			{
-				UserID: cl.ID,
-				Topic:  filter,
-			},
-		},
+		Remove: []packets.TopicRequest{{UserID: cl.ID, Topic: filter}},
 	}
 	body, err := json.Marshal(keyUpdate)
 	if err != nil {
