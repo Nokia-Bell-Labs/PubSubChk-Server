@@ -1,17 +1,21 @@
 package test
 
 import (
+	"fmt"
+	"log"
+	"os"
 	"os/signal"
 	"syscall"
 	"testing"
-
-	"log"
-	"os"
+	"time"
 
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
+	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	// Import the Paho MQTT client
 )
 
 func StartMQTTServer() *mqtt.Server {
@@ -19,6 +23,16 @@ func StartMQTTServer() *mqtt.Server {
 		InlineClient: true,
 	})
 	_ = server.AddHook(new(auth.AllowHook), nil)
+
+	// Add a TCP listener for external clients
+	tcp := listeners.NewTCP(listeners.Config{
+		ID:      "t1",
+		Address: ":1883",
+	})
+	err := server.AddListener(tcp)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	go func() {
 		err := server.Serve()
@@ -34,7 +48,114 @@ func StartMQTTServer() *mqtt.Server {
 		server.Close()
 	}()
 
+	// Give the server time to start
+	time.Sleep(100 * time.Millisecond)
+
 	return server
+}
+
+func Test_PahoClientSubscribe(t *testing.T) {
+	// 1️⃣ Start the broker
+	server := StartMQTTServer()
+	defer server.Close()
+
+	// 2️⃣ Create a channel to receive messages
+	messageReceived := make(chan string, 10)
+
+	// 3️⃣ Configure Paho MQTT client
+	opts := pahomqtt.NewClientOptions()
+	opts.AddBroker("tcp://localhost:1883")
+	opts.SetClientID("test-subscriber")
+	opts.SetCleanSession(true)
+	opts.SetDefaultPublishHandler(func(client pahomqtt.Client, msg pahomqtt.Message) {
+		messageReceived <- string(msg.Payload())
+	})
+
+	// 4️⃣ Create and connect the client
+	client := pahomqtt.NewClient(opts)
+	token := client.Connect()
+	require.True(t, token.WaitTimeout(5*time.Second), "connection timeout")
+	require.NoError(t, token.Error(), "connection failed")
+	defer client.Disconnect(250)
+
+	// 5️⃣ Subscribe to the topic
+	token = client.Subscribe("topic", 0, func(client pahomqtt.Client, msg pahomqtt.Message) {
+		fmt.Printf("Received message on topic %s: %s\n", msg.Topic(), msg.Payload())
+		messageReceived <- string(msg.Payload())
+	})
+	require.True(t, token.WaitTimeout(5*time.Second), "subscribe timeout")
+	require.NoError(t, token.Error(), "subscribe failed")
+
+	// 6️⃣ Publish a test message from the broker (inline)
+	testPayload := []byte("Hello from broker")
+	err := server.Publish("topic", testPayload, false, 0)
+	require.NoError(t, err, "publish should succeed")
+
+	// 7️⃣ Verify the message was received
+	select {
+	case msg := <-messageReceived:
+		assert.Equal(t, string(testPayload), msg, "received message should match")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for message")
+	}
+}
+
+func Test_PahoClientPublishAndSubscribe(t *testing.T) {
+	// 1️⃣ Start the broker
+	server := StartMQTTServer()
+	defer server.Close()
+
+	// 2️⃣ Create channels for message handling
+	messageReceived := make(chan string, 10)
+
+	// 3️⃣ Create subscriber client
+	subscriberOpts := pahomqtt.NewClientOptions()
+	subscriberOpts.AddBroker("tcp://localhost:1883")
+	subscriberOpts.SetClientID("test-subscriber")
+	subscriberOpts.SetCleanSession(true)
+
+	subscriber := pahomqtt.NewClient(subscriberOpts)
+	token := subscriber.Connect()
+	require.True(t, token.WaitTimeout(5*time.Second), "subscriber connection timeout")
+	require.NoError(t, token.Error(), "subscriber connection failed")
+	defer subscriber.Disconnect(250)
+
+	// 4️⃣ Subscribe to topic
+	token = subscriber.Subscribe("topic", 0, func(client pahomqtt.Client, msg pahomqtt.Message) {
+		fmt.Printf("Subscriber received: %s\n", msg.Payload())
+		messageReceived <- string(msg.Payload())
+	})
+	require.True(t, token.WaitTimeout(5*time.Second), "subscribe timeout")
+	require.NoError(t, token.Error(), "subscribe failed")
+
+	// Give subscription time to register
+	time.Sleep(100 * time.Millisecond)
+
+	// 5️⃣ Create publisher client
+	publisherOpts := pahomqtt.NewClientOptions()
+	publisherOpts.AddBroker("tcp://localhost:1883")
+	publisherOpts.SetClientID("test-publisher")
+	publisherOpts.SetCleanSession(true)
+
+	publisher := pahomqtt.NewClient(publisherOpts)
+	token = publisher.Connect()
+	require.True(t, token.WaitTimeout(5*time.Second), "publisher connection timeout")
+	require.NoError(t, token.Error(), "publisher connection failed")
+	defer publisher.Disconnect(250)
+
+	// 6️⃣ Publish a message
+	testPayload := "Hello from Paho client"
+	token = publisher.Publish("topic", 0, false, testPayload)
+	require.True(t, token.WaitTimeout(5*time.Second), "publish timeout")
+	require.NoError(t, token.Error(), "publish failed")
+
+	// 7️⃣ Verify the message was received
+	select {
+	case msg := <-messageReceived:
+		assert.Equal(t, testPayload, msg, "received message should match")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for message")
+	}
 }
 
 func Test_Scenario1_SubscribeBeforePublish(t *testing.T) {
@@ -46,89 +167,32 @@ func Test_Scenario1_SubscribeBeforePublish(t *testing.T) {
 	secretKey, publicKey := GenerateKeyPair()
 
 	// 3️⃣ Subscribe to the topic "t1"
-	// received := make(chan []byte)
+	var message []byte
+	var signature []byte
+	messageReceived := make(chan bool)
+
 	callbackFn := func(cl *mqtt.Client, sub packets.Subscription, pk packets.Packet) {
-		// received <- pk.Payload
-		// msg := received
 		msg := pk.Payload
-		// assert.Equal(t, payload, message) // Verify payload
-		assert.True(t, VerifyPayloadSignature(publicKey.Compress(), message, signature), "BLS signature should be valid")
+		message = msg[:len(msg)-96]   // Extract message
+		signature = msg[len(msg)-96:] // Extract signature
+		messageReceived <- true
 	}
 	err := server.Subscribe("t1", 1, callbackFn)
 	assert.NoError(t, err, "subscribe should succeed")
 
 	// 4️⃣ Sign and publish the payload
 	payload := []byte("BLS signed message")
-	signature := SignPayload(secretKey, payload)
-	// payloadLen := uint32(len(payload))
-	// signatureLen := uint32(len(signature))
+	signature = SignPayload(secretKey, payload)
 	fullPayload := append(payload, signature...)
 	err = server.Publish("t1", fullPayload, false, 0)
 	assert.NoError(t, err, "publish should succeed")
-	// test := VerifyPayloadSignature(publicKey.Compress(), payload, signature)
-	// assert.NoError(t, test, "publish should succeed")
 
 	// 5️⃣ Verify the message was received and its signature is valid
-	// select {
-	// case msg := <-received:
-	// 	message := msg[:len(msg)-96]      // Remove signature
-	// 	signature := msg[len(msg)-96:]    // Extract signature
-	// 	assert.Equal(t, payload, message) // Verify payload
-	// 	assert.True(t, VerifyPayloadSignature(publicKey, message, signature), "BLS signature should be valid")
-	// case <-time.After(5 * time.Second):
-	// 	t.Fatal("timeout waiting for message")
-	// }
-}
-
-/*
-func Test_Scenario2_PublishBeforeSubscribe(t *testing.T) {
-	// 1️⃣ Start the server
-	server := StartMQTTServer()
-	defer server.Close()
-
-	// 2️⃣ Generate BLS key
-	secretKey, publicKey := GenerateKeyPair()
-
-	// 3️⃣ Sign and publish two BLS-signed payloads
-	payload1 := []byte("First BLS signed message")
-	signature1 := SignPayload(secretKey, payload1)
-	fullPayload1 := append(payload1, signature1...)
-	err := server.Publish("t1", fullPayload1, false, 0)
-	assert.NoError(t, err, "first publish should succeed")
-
-	payload2 := []byte("Second BLS signed message")
-	signature2 := SignPayload(secretKey, payload2)
-	fullPayload2 := append(payload2, signature2...)
-	err = server.Publish("t1", fullPayload2, false, 0)
-	assert.NoError(t, err, "second publish should succeed")
-
-	// 4️⃣ Subscribe to the topic "t1"
-	received := make(chan []byte, 2)
-	callbackFn := func(cl *mqtt.Client, sub packets.Subscription, pk packets.Packet) {
-		received <- pk.Payload
-	}
-	err = server.Subscribe("t1", 1, callbackFn)
-	assert.NoError(t, err, "subscribe should succeed")
-
-	// 5️⃣ Verify that two messages are received and signatures are valid
 	select {
-	case msg1 := <-received:
-		message := msg1[:len(msg1)-96]
-		signature := msg1[len(msg1)-96:]
-		assert.Equal(t, payload1, message)
-		assert.True(t, VerifyPayloadSignature(publicKey, message, signature), "BLS signature for message 1 should be valid")
+	case <-messageReceived:
+		assert.Equal(t, payload, message, "payload should match")
+		assert.True(t, VerifyPayloadSignature(publicKey.Compress(), message, signature), "BLS signature should be valid")
 	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for first message")
-	}
-
-	select {
-	case msg2 := <-received:
-		message := msg2[:len(msg2)-96]
-		signature := msg2[len(msg2)-96:]
-		assert.Equal(t, payload2, message)
-		assert.True(t, VerifyPayloadSignature(publicKey, message, signature), "BLS signature for message 2 should be valid")
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for second message")
+		t.Fatal("timeout waiting for message")
 	}
 }
-*/

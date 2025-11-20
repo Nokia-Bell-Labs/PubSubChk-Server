@@ -837,6 +837,8 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 1}
 		//mp := new([]byte)
 		proofs := make(map[string][]byte)
+		s.topicTreesLock.RLock()
+
 		log.Println("Pingreq with QoS 1 has no arguments - sending all proofs")
 		for _, filter := range cl.State.Subscriptions.GetAll() {
 			proof, err := s.topicTrees[filter.Filter].PkTree.Proof(&extPubKey{pubKey: &cl.Properties.PublicKey})
@@ -857,6 +859,7 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 			// }
 			proofs[filter.Filter] = mp
 		}
+		s.topicTreesLock.RUnlock()
 
 		resp := packets.Packet{FixedHeader: fh, Proofs: proofs}
 		return cl.WritePacket(resp)
@@ -1479,6 +1482,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 			cl.State.Subscriptions.Add(sub.Filter, sub) // [MQTT-3.2.2-10]
 			// log.Println(cl.Properties.Chk)
 			if cl.Properties.Chk { //PubSubChk
+				s.topicTreesLock.Lock()
 				td, exists := s.topicTrees[sub.Filter]
 				if !exists {
 					td.AggregatePk = new(packets.AggregatePublicKeyMinSig)
@@ -1497,14 +1501,19 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				td.PkTree, err = mt.New(&mt.Config{Mode: mt.ModeTreeBuild},
 					td.SubscribersPkBlocks)
 				if err != nil {
+					s.topicTreesLock.Unlock()
 					return packets.ErrMerkleTreeInizializationFailed
 				}
 				td.PkRoot = td.PkTree.Root[:]
 
 				td.AggregatePk, err = aggregate(&td)
 				if err != nil {
+					s.topicTreesLock.Unlock()
 					return packets.ErrAggregatePublicKeyFailed
 				}
+
+				s.topicTrees[sub.Filter] = td
+				s.topicTreesLock.Unlock()
 
 				subUpdate := packets.SubscribersUpdate{
 					Add: []packets.TopicRequest{
@@ -1529,8 +1538,6 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 					log.Println("Subscribe over HTTP failed with status:", resp.Status)
 					return err
 				}
-
-				s.topicTrees[sub.Filter] = td
 				// log.Println("TopicTrees:", s.topicTrees)
 			}
 
