@@ -8,3 +8,5 @@ mqtt
 main
 *.bin
 *.csv
+*.parquet
+test/TODO

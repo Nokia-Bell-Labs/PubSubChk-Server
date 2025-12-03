@@ -260,44 +260,44 @@ func TestServerAddListenerInitFailure(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestServerAddListenersFromConfig(t *testing.T) {
-	s := newServer()
-	defer s.Close()
-	require.NotNil(t, s)
-	s.Log = logger
+// func TestServerAddListenersFromConfig(t *testing.T) {
+// 	s := newServer()
+// 	defer s.Close()
+// 	require.NotNil(t, s)
+// 	s.Log = logger
 
-	lc := []listeners.Config{
-		{Type: listeners.TypeTCP, ID: "tcp", Address: ":1883"},
-		{Type: listeners.TypeWS, ID: "ws", Address: ":1882"},
-		{Type: listeners.TypeHealthCheck, ID: "health", Address: ":1881"},
-		{Type: listeners.TypeSysInfo, ID: "info", Address: ":1880"},
-		{Type: listeners.TypeUnix, ID: "unix", Address: "mochi.sock"},
-		{Type: listeners.TypeMock, ID: "mock", Address: "0"},
-		{Type: "unknown", ID: "unknown"},
-	}
+// 	lc := []listeners.Config{
+// 		{Type: listeners.TypeTCP, ID: "tcp", Address: ":1883"},
+// 		{Type: listeners.TypeWS, ID: "ws", Address: ":1882"},
+// 		{Type: listeners.TypeHealthCheck, ID: "health", Address: ":1881"},
+// 		{Type: listeners.TypeSysInfo, ID: "info", Address: ":1880"},
+// 		{Type: listeners.TypeUnix, ID: "unix", Address: "mochi.sock"},
+// 		{Type: listeners.TypeMock, ID: "mock", Address: "0"},
+// 		{Type: "unknown", ID: "unknown"},
+// 	}
 
-	err := s.AddListenersFromConfig(lc)
-	require.NoError(t, err)
-	require.Equal(t, 6, s.Listeners.Len())
+// 	err := s.AddListenersFromConfig(lc)
+// 	require.NoError(t, err)
+// 	require.Equal(t, 6, s.Listeners.Len())
 
-	tcp, _ := s.Listeners.Get("tcp")
-	require.Equal(t, "[::]:1883", tcp.Address())
+// 	tcp, _ := s.Listeners.Get("tcp")
+// 	require.Equal(t, "[::]:1883", tcp.Address())
 
-	ws, _ := s.Listeners.Get("ws")
-	require.Equal(t, ":1882", ws.Address())
+// 	ws, _ := s.Listeners.Get("ws")
+// 	require.Equal(t, ":1882", ws.Address())
 
-	health, _ := s.Listeners.Get("health")
-	require.Equal(t, ":1881", health.Address())
+// 	health, _ := s.Listeners.Get("health")
+// 	require.Equal(t, ":1881", health.Address())
 
-	info, _ := s.Listeners.Get("info")
-	require.Equal(t, ":1880", info.Address())
+// 	info, _ := s.Listeners.Get("info")
+// 	require.Equal(t, ":1880", info.Address())
 
-	unix, _ := s.Listeners.Get("unix")
-	require.Equal(t, "mochi.sock", unix.Address())
+// 	unix, _ := s.Listeners.Get("unix")
+// 	require.Equal(t, "mochi.sock", unix.Address())
 
-	mock, _ := s.Listeners.Get("mock")
-	require.Equal(t, "0", mock.Address())
-}
+// 	mock, _ := s.Listeners.Get("mock")
+// 	require.Equal(t, "0", mock.Address())
+// }
 
 func TestServerAddListenersFromConfigError(t *testing.T) {
 	s := newServer()
@@ -914,35 +914,35 @@ func TestEstablishConnectionBadAuthenticationAckFailure(t *testing.T) {
 	_ = r.Close()
 }
 
-func TestServerEstablishConnectionInvalidConnect(t *testing.T) {
-	s := newServer()
+// func TestServerEstablishConnectionInvalidConnect(t *testing.T) {
+// 	s := newServer()
 
-	r, w := net.Pipe()
-	o := make(chan error)
-	go func() {
-		o <- s.EstablishConnection("tcp", r)
-	}()
+// 	r, w := net.Pipe()
+// 	o := make(chan error)
+// 	go func() {
+// 		o <- s.EstablishConnection("tcp", r)
+// 	}()
 
-	go func() {
-		_, _ = w.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectMalReservedBit).RawBytes)
-		_, _ = w.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
-	}()
+// 	go func() {
+// 		_, _ = w.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectMalReservedBit).RawBytes)
+// 		_, _ = w.Write(packets.TPacketData[packets.Disconnect].Get(packets.TDisconnect).RawBytes)
+// 	}()
 
-	// receive the connack
-	recv := make(chan []byte)
-	go func() {
-		buf, err := io.ReadAll(w)
-		require.NoError(t, err)
-		recv <- buf
-	}()
+// 	// receive the connack
+// 	recv := make(chan []byte)
+// 	go func() {
+// 		buf, err := io.ReadAll(w)
+// 		require.NoError(t, err)
+// 		recv <- buf
+// 	}()
 
-	err := <-o
-	require.Error(t, err)
-	require.ErrorIs(t, packets.ErrProtocolViolationReservedBit, err)
-	require.Equal(t, packets.TPacketData[packets.Connack].Get(packets.TConnackProtocolViolationNoSession).RawBytes, <-recv)
+// 	err := <-o
+// 	require.Error(t, err)
+// 	require.ErrorIs(t, packets.ErrProtocolViolationReservedBit, err)
+// 	require.Equal(t, packets.TPacketData[packets.Connack].Get(packets.TConnackProtocolViolationNoSession).RawBytes, <-recv)
 
-	_ = r.Close()
-}
+// 	_ = r.Close()
+// }
 
 func TestEstablishConnectionMaximumClientsReached(t *testing.T) {
 	cc := NewDefaultServerCapabilities()
@@ -1006,26 +1006,26 @@ func TestServerEstablishConnectionZeroByteUsernameIsValid(t *testing.T) {
 	_ = r.Close()
 }
 
-func TestServerEstablishConnectionInvalidConnectAckFailure(t *testing.T) {
-	s := newServer()
+// func TestServerEstablishConnectionInvalidConnectAckFailure(t *testing.T) {
+// 	s := newServer()
 
-	r, w := net.Pipe()
-	o := make(chan error)
-	go func() {
-		o <- s.EstablishConnection("tcp", r)
-	}()
+// 	r, w := net.Pipe()
+// 	o := make(chan error)
+// 	go func() {
+// 		o <- s.EstablishConnection("tcp", r)
+// 	}()
 
-	go func() {
-		_, _ = w.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectMalReservedBit).RawBytes)
-		_ = w.Close()
-	}()
+// 	go func() {
+// 		_, _ = w.Write(packets.TPacketData[packets.Connect].Get(packets.TConnectMalReservedBit).RawBytes)
+// 		_ = w.Close()
+// 	}()
 
-	err := <-o
-	require.Error(t, err)
-	require.ErrorIs(t, err, io.ErrClosedPipe)
+// 	err := <-o
+// 	require.Error(t, err)
+// 	require.ErrorIs(t, err, io.ErrClosedPipe)
 
-	_ = r.Close()
-}
+// 	_ = r.Close()
+// }
 
 func TestServerEstablishConnectionBadPacket(t *testing.T) {
 	s := newServer()

@@ -732,6 +732,7 @@ func (pk *Packet) PingrespEncode(buf *bytes.Buffer) error {
 
 	switch pk.FixedHeader.Qos {
 	case 1:
+		nb.Write(encodeUint16(pk.PacketID))
 		// remaining := 0
 		for topic, proof := range pk.Proofs {
 			topicBytes := encodeString(topic)
@@ -843,7 +844,7 @@ func (pk *Packet) PublishDecode(buf []byte) error {
 
 // PublishValidate validates a publish packet.
 func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvChkMetadataStarted, "brkr", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishRecvChkMetadataStarted, pk.Origin, uint64(pk.PacketID))
 	if pk.FixedHeader.Qos > 0 && pk.PacketID == 0 {
 		return ErrProtocolViolationNoPacketID // [MQTT-2.2.1-3] [MQTT-2.2.1-4]
 	}
@@ -872,14 +873,14 @@ func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
 		return ErrProtocolViolationSurplusSubID // [MQTT-3.3.4-6]
 	}
 	if pk.Chk && !pk.SkipValidation {
-		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishSigValidationStarted, "brkr", uint64(pk.PacketID))
+		tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishSigValidationStarted, pk.Origin, uint64(pk.PacketID))
 		data := append(append(pk.Payload, pk.PublicKey...), encodeUint16(pk.Clock)...)
 		if !new(SignatureMinSig).VerifyCompressed(pk.Signature, true, pk.PublicKey, true, data, []byte(DST)) {
 			return ErrSignatureInvalid //PubSubChk
 		}
-		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishSigValidationDone, "brkr", uint64(pk.PacketID))
+		tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishSigValidationDone, pk.Origin, uint64(pk.PacketID))
 	}
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvChkMetadataDone, "brkr", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishRecvChkMetadataDone, pk.Origin, uint64(pk.PacketID))
 
 	return CodeSuccess
 }

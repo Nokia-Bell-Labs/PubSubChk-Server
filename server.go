@@ -144,25 +144,27 @@ type Options struct {
 	// Enable Inline client to allow direct subscribing and publishing from the parent codebase,
 	// with negligible performance difference (disabled by default to prevent confusion in statistics).
 	InlineClient bool `yaml:"inline_client" json:"inline_client"`
+	// Silent disables all logging from the server (false by default).
+	Silent bool `yaml:"silent" json:"silent"`
 }
 
 // Server is an MQTT broker server. It should be created with server.New()
 // in order to ensure all the internal fields are correctly populated.
 type Server struct {
-	Options        *Options                                             // configurable server options
-	Listeners      *listeners.Listeners                                 // listeners are network interfaces which listen for new connections
-	Clients        *Clients                                             // clients known to the broker
-	Topics         *TopicsIndex                                         // an index of topic filter subscriptions and retained messages
-	Info           *system.Info                                         // values about the server commonly known as $SYS topics
-	loop           *loop                                                // loop contains tickers for the system event loop
-	done           chan bool                                            // indicate that the server is ending
-	Log            *slog.Logger                                         // minimal no-alloc logger
-	hooks          *Hooks                                               // hooks contains hooks for extra functionality such as auth and persistent storage
-	inlineClient   *Client                                              // inlineClient is a special client used for inline subscriptions and inline Publish
-	topicTrees     map[string]TopicData                                 // contains a map topic string-> all properties related to PubSubChk
-	topicTreesLock sync.RWMutex                                         // ADD THIS - protects topicTrees map
-	multiAcks      map[string]map[packets.PublicKeyMinSig]MultiAcksData // multiAcks is a map of public keys to aggregate public keys for multi-acknowledgements
-	multiAcksLock  sync.RWMutex                                         // ADD THIS LINE
+	Options        *Options             // configurable server options
+	Listeners      *listeners.Listeners // listeners are network interfaces which listen for new connections
+	Clients        *Clients             // clients known to the broker
+	Topics         *TopicsIndex         // an index of topic filter subscriptions and retained messages
+	Info           *system.Info         // values about the server commonly known as $SYS topics
+	loop           *loop                // loop contains tickers for the system event loop
+	done           chan bool            // indicate that the server is ending
+	Log            *slog.Logger         // minimal no-alloc logger
+	hooks          *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
+	inlineClient   *Client              // inlineClient is a special client used for inline subscriptions and inline Publish
+	topicTrees     map[string]TopicData // contains a map topic string-> all properties related to PubSubChk
+	topicTreesLock sync.RWMutex
+	multiAcks      map[string]map[packets.PublicKeyMinSig]MultiAcksData // multiAcks is a per-topic map of publishers' public keys to aggregate public keys for multi-acknowledgements
+	multiAcksLock  sync.RWMutex
 }
 
 // PubSubChk
@@ -174,7 +176,7 @@ type TopicData struct {
 	SubscribersPkBlocks []mt.DataBlock // compressed pks
 }
 type MultiAcksData struct {
-	//	AggSignature map[uint16]packets.AggregateSignatureMinSig //PubSubChk data structure containing multiacks for each clock index not yet requested
+	AggSignature map[uint16]*packets.AggregateSignatureMinSig //PubSubChk data structure containing multiacks for each clock index not yet requested
 	//no need to save the aggsig and update every time. Just aggregate on demand.
 	Signatures map[uint16][]*packets.SignatureMinSig
 	PublicKeys map[uint16][]*packets.PublicKeyMinSig
@@ -263,7 +265,6 @@ func (o *Options) ensureDefaults() {
 	if o.Capabilities == nil {
 		o.Capabilities = NewDefaultServerCapabilities()
 	}
-
 	o.Capabilities.maximumPacketID = math.MaxUint16 // spec maximum is 65535
 	// o.Capabilities.MaximumClients = math.MaxInt64
 	// log.Println("Setting default capabilities", math.MaxInt64)
@@ -287,6 +288,7 @@ func (o *Options) ensureDefaults() {
 		log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 		o.Logger = log
 	}
+
 }
 
 // NewClient returns a new Client instance, populated with all the required values and
@@ -753,7 +755,8 @@ func (s *Server) SendConnack(cl *Client, reason packets.Code, present bool, prop
 // typically called as a goroutine, errors are primarily for test checking purposes.
 func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	var err error
-
+	pk.Origin = cl.ID                                            // PubSubChk
+	pk.SkipValidation = s.Options.Capabilities.SkipSigValidation //PubSubChk
 	switch pk.FixedHeader.Type {
 	case packets.Connect:
 		err = s.processConnect(cl, pk)
@@ -762,7 +765,7 @@ func (s *Server) processPacket(cl *Client, pk packets.Packet) error {
 	case packets.Pingreq:
 		err = s.processPingreq(cl, pk)
 	case packets.Publish:
-		tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvStarted, "brkr", uint64(pk.PacketID))
+		tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishRecvStarted, cl.ID, uint64(pk.PacketID))
 		code := pk.PublishValidate(s.Options.Capabilities.TopicAliasMaximum)
 		if code != packets.CodeSuccess {
 			return code
@@ -836,6 +839,7 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 	case 1:
 		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 1}
 		//mp := new([]byte)
+		log.Println("MessageID for Pingreq", pk.PacketID)
 		proofs := make(map[string][]byte)
 		s.topicTreesLock.RLock()
 
@@ -861,40 +865,44 @@ func (s *Server) processPingreq(cl *Client, pk packets.Packet) error {
 		}
 		s.topicTreesLock.RUnlock()
 
-		resp := packets.Packet{FixedHeader: fh, Proofs: proofs}
+		resp := packets.Packet{FixedHeader: fh, Proofs: proofs, PacketID: pk.PacketID}
 		return cl.WritePacket(resp)
 
 	case 2:
 		fh := packets.FixedHeader{Type: packets.Pingresp, Qos: 2}
-		log.Println("Multiackreq received")
+		// log.Println("Multiackreq received")
 		sigs := make(map[string]packets.Multiack) //topic -> multiack
 		if len(pk.Filters) == 0 {
 			log.Println("Multiack for all topics to be implemented")
 			//TODO: assign all topics published to pk.Filters
 		}
-		for _, topic := range pk.Filters { //TODO: Parse filters at decode time
-			aggsig := new(packets.AggregateSignatureMinSig)
+		for _, topic := range pk.Filters {
 			clock := pk.Signatures[topic.Filter].Clock
 
 			s.multiAcksLock.RLock()
-			if aggsig.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].Signatures[clock], false) {
-				log.Println("Sig:", aggsig.ToAffine().Compress())
-				// log.Println("There are", len(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock]), "PK parts:")
-				// for _, k := range s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock] {
-				// 	log.Println("Pk part:", k.Compress())
-				// }
 
-				// log.Println("Pk:", s.topicTrees[topic.Filter].AggregatePk.ToAffine().Compress())
-				test := new(packets.AggregatePublicKeyMinSig)
-				_ = test.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock], false)
-				// test2 := test.ToAffine()
-				// log.Println("Pk2:", test2.Compress())
-				// data := append([]byte("Please all acknowledge this message!"), encodeUint16(1)...)
-				// log.Println("Data:", data)
-				// isValid := aggsig.ToAffine().Verify(true, test2, false, data, []byte(DST))
-				// log.Println("Multiack signature valid?", isValid)
-				sigs[topic.Filter] = packets.Multiack{Clock: clock, Signature: aggsig.ToAffine().Compress()}
-			}
+			// This section helps debugging multiack signature validity issues.
+			// aggsig := new(packets.AggregateSignatureMinSig)
+			// if aggsig.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].Signatures[clock], false) {
+			// 	log.Println("Currently computed aggsig", aggsig.ToAffine().Compress())
+			// 	log.Println("Stored aggsig:", s.multiAcks[topic.Filter][cl.Properties.PublicKey].AggSignature[clock].ToAffine().Compress())
+			// 	for _, pk := range s.topicTrees[topic.Filter].SubscribersPks {
+			// 		log.Println("Subscriber pk:", pk.Compress())
+			// 	}
+			// 	temp := new(packets.AggregatePublicKeyMinSig)
+			// 	_ = temp.Aggregate(s.topicTrees[topic.Filter].SubscribersPks, false)
+			// 	log.Println("Currently calculated", temp.ToAffine().Compress())
+			// 	log.Println("Aggregate PK:", s.topicTrees[topic.Filter].AggregatePk.ToAffine().Compress())
+			// 	data := append([]byte("Please all acknowledge this message!"), encodeUint16(1)...)
+			// 	test := new(packets.AggregatePublicKeyMinSig)
+			// 	_ = test.Aggregate(s.multiAcks[topic.Filter][cl.Properties.PublicKey].PublicKeys[clock], false)
+			// 	// test = test.ToAffine()
+			// 	// test2 := test.ToAffine()
+			// 	// test2 := s.multiAcks[topic.Filter][cl.Properties.PublicKey].AggSignature[clock].ToAffine()
+			// 	isValid := aggsig.ToAffine().Verify(true, s.topicTrees[topic.Filter].AggregatePk.ToAffine(), false, data, []byte(DST))
+			// 	log.Println("Multiack signature valid?", isValid)
+			// }
+			sigs[topic.Filter] = packets.Multiack{Clock: clock, Signature: s.multiAcks[topic.Filter][cl.Properties.PublicKey].AggSignature[clock].ToAffine().Compress()}
 			s.multiAcksLock.RUnlock()
 		}
 		resp := packets.Packet{FixedHeader: fh, PacketID: pk.PacketID, Signatures: sigs}
@@ -1022,7 +1030,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	if atomic.LoadInt32(&cl.State.Inflight.receiveQuota) == 0 {
 		return s.DisconnectClient(cl, packets.ErrReceiveMaximum) // ~[MQTT-3.3.4-7] ~[MQTT-3.3.4-8]
 	}
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkStarted, "brkr", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishClockChkStarted, cl.ID, uint64(pk.PacketID))
 	if cl.Properties.Chk && !s.Options.Capabilities.SkipSigValidation {
 		if pk.Clock != cl.State.PublishedClocks[pk.TopicName]+1 {
 			// return s.DisconnectClient(cl, packets.ErrClockMismatch) // PubSubChk
@@ -1031,7 +1039,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 		}
 	}
 	cl.State.PublishedClocks[pk.TopicName] = pk.Clock // PubSubChk
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishClockChkDone, "brkr", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishClockChkDone, cl.ID, uint64(pk.PacketID))
 
 	if !cl.Net.Inline && !s.hooks.OnACLCheck(cl, pk.TopicName, true) {
 		if pk.FixedHeader.Qos == 0 {
@@ -1135,7 +1143,7 @@ func (s *Server) processPublish(cl *Client, pk packets.Packet) error {
 	// s.multiAcks[pk.TopicName][cl.Properties.PublicKey].Signatures[pk.Clock]
 	s.publishToSubscribers(pk)
 	s.hooks.OnPublished(cl, pk)
-	tracetest.Mark(time.Now().UnixNano(), tracetest.PublishRecvDone, "brkr", uint64(pk.PacketID))
+	tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishRecvDone, cl.ID, uint64(pk.PacketID))
 	return nil
 }
 
@@ -1353,24 +1361,33 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 		m, exists := s.multiAcks[publish.TopicName][uncompressedPubKey]
 		if !exists {
 			m = MultiAcksData{
-				Signatures: make(map[uint16][]*packets.SignatureMinSig),
-				PublicKeys: make(map[uint16][]*packets.PublicKeyMinSig),
+				AggSignature: make(map[uint16]*packets.AggregateSignatureMinSig),
+				Signatures:   make(map[uint16][]*packets.SignatureMinSig),
+				PublicKeys:   make(map[uint16][]*packets.PublicKeyMinSig),
 			}
 			s.multiAcks[publish.TopicName][uncompressedPubKey] = m
 		}
 
 		sig := m.Signatures[publish.Clock]
 		pks := m.PublicKeys[publish.Clock]
-
+		agg := m.AggSignature[publish.Clock]
+		if agg == nil {
+			agg = new(packets.AggregateSignatureMinSig)
+		}
 		sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
 		pks = append(pks, &cl.Properties.PublicKey)
+		toAggregate := make([]*packets.SignatureMinSig, 1)
+		toAggregate[0] = new(packets.SignatureMinSig).Uncompress(pk.Signature)
 
+		if !agg.Aggregate(toAggregate, false) {
+			log.Println("ERROR: Aggregate signature failed")
+		}
 		s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock] = sig
 		s.multiAcks[publish.TopicName][uncompressedPubKey].PublicKeys[publish.Clock] = pks
-
+		s.multiAcks[publish.TopicName][uncompressedPubKey].AggSignature[publish.Clock] = agg
 		// log.Println("New PK:", cl.Properties.PublicKey.Compress())
-		aggtest := new(packets.AggregateSignatureMinSig)
-		_ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
+		// aggtest := new(packets.AggregateSignatureMinSig)
+		// _ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
 		// log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
 
 	}
@@ -1451,6 +1468,7 @@ func (s *Server) processPubcomp(cl *Client, pk packets.Packet) error {
 
 // processSubscribe processes a Subscribe packet.
 func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
+	tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerStarted, cl.ID, uint64(pk.PacketID))
 	pk = s.hooks.OnSubscribe(cl, pk)
 	code := packets.CodeSuccess
 	if _, ok := cl.State.Inflight.Get(pk.PacketID); ok {
@@ -1483,16 +1501,23 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 			// log.Println(cl.Properties.Chk)
 			if cl.Properties.Chk { //PubSubChk
 				s.topicTreesLock.Lock()
+				tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkStarted, cl.ID, uint64(pk.PacketID))
 				td, exists := s.topicTrees[sub.Filter]
 				if !exists {
+					tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkNewMerkleTreeStarted, cl.ID, uint64(pk.PacketID))
+
 					td.AggregatePk = new(packets.AggregatePublicKeyMinSig)
 					// the first block is a dummy block so that the tree generation does not give error
 					td.SubscribersPkBlocks = dummyBlock()
 					s.topicTrees[sub.Filter] = td
+					tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkNewMerkleTreeDone, cl.ID, uint64(pk.PacketID))
+
 				}
 				if len(td.SubscribersPks) == 1 {
 					td.SubscribersPkBlocks = td.SubscribersPkBlocks[1:] // remove the dummy block
 				}
+				tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkMerkleTreeStarted, cl.ID, uint64(pk.PacketID))
+
 				var err error
 				td.SubscribersPks = append(td.SubscribersPks, &cl.Properties.PublicKey)
 				block := &extPubKey{pubKey: &cl.Properties.PublicKey}
@@ -1513,8 +1538,9 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 				}
 
 				s.topicTrees[sub.Filter] = td
+				tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkMerkleTreeDone, cl.ID, uint64(pk.PacketID))
 				s.topicTreesLock.Unlock()
-
+				tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkUpdateTTPStarted, cl.ID, uint64(pk.PacketID))
 				subUpdate := packets.SubscribersUpdate{
 					Add: []packets.TopicRequest{
 						{
@@ -1538,7 +1564,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 					log.Println("Subscribe over HTTP failed with status:", resp.Status)
 					return err
 				}
-				// log.Println("TopicTrees:", s.topicTrees)
+				tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerChkUpdateTTPDone, cl.ID, uint64(pk.PacketID))
 			}
 
 			if sub.Qos > s.Options.Capabilities.MaximumQos {
@@ -1574,7 +1600,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 	if err != nil {
 		return err
 	}
-
+	tracetest.Mark(time.Now().UnixNano(), tracetest.SubscribeBrokerDone, cl.ID, uint64(pk.PacketID))
 	for i, sub := range pk.Filters { // [MQTT-3.3.1-9]
 		if reasonCodes[i] >= packets.ErrUnspecifiedError.Code {
 			continue
@@ -1588,7 +1614,7 @@ func (s *Server) processSubscribe(cl *Client, pk packets.Packet) error {
 
 func aggregate(td *TopicData) (*packets.AggregatePublicKeyMinSig, error) {
 	keys := td.SubscribersPks
-	agg := td.AggregatePk
+	agg := new(packets.AggregatePublicKeyMinSig)
 	if !agg.Aggregate(keys, true) {
 		return nil, packets.ErrAggregatePublicKeyFailed
 	}
@@ -1784,7 +1810,9 @@ func (s *Server) UnsubscribeClient(cl *Client) {
 	filters := make([]packets.Subscription, len(filterMap))
 	for k := range filterMap {
 		if cl.Properties.Chk {
-			log.Println("Removing subscriber from topic: ", k, " for client: ", cl.ID)
+			if !s.Options.Silent {
+				log.Println("Removing subscriber from topic: ", k, " for client: ", cl.ID)
+			}
 			err := s.RemoveSubscriberFromTopic(cl, k, cl.Properties.PublicKey)
 			if err != nil {
 				log.Println("Error removing subscriber from topic: ", err)
