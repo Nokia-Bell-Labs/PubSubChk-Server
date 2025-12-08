@@ -1340,63 +1340,74 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 	if !ok {
 		return nil // omit, but would be packets.ErrPacketIdentifierNotFound
 	}
-
-	if pk.Chk {
-		data := append(publish.Payload, encodeUint16(publish.Clock)...)
-
-		isValid := new(packets.SignatureMinSig).VerifyCompressed(pk.Signature, false, cl.Properties.PublicKey.Compress(), false, data, []byte(DST))
-		// log.Println("Puback signature is ", isValid)
-		if !isValid {
-			log.Println("ERROR: Puback signature is invalid")
-			return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
-		}
-
-		uncompressedPubKey := *new(packets.PublicKeyMinSig).Uncompress(publish.PublicKey)
-		// Ensure the MultiAcksData map is initialized for this topic and public key
-
-		// LOCK before accessing multiAcks
-		s.multiAcksLock.Lock()
-		defer s.multiAcksLock.Unlock()
-
-		m, exists := s.multiAcks[publish.TopicName][uncompressedPubKey]
-		if !exists {
-			m = MultiAcksData{
-				AggSignature: make(map[uint16]*packets.AggregateSignatureMinSig),
-				Signatures:   make(map[uint16][]*packets.SignatureMinSig),
-				PublicKeys:   make(map[uint16][]*packets.PublicKeyMinSig),
-			}
-			s.multiAcks[publish.TopicName][uncompressedPubKey] = m
-		}
-
-		sig := m.Signatures[publish.Clock]
-		pks := m.PublicKeys[publish.Clock]
-		agg := m.AggSignature[publish.Clock]
-		if agg == nil {
-			agg = new(packets.AggregateSignatureMinSig)
-		}
-		sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
-		pks = append(pks, &cl.Properties.PublicKey)
-		toAggregate := make([]*packets.SignatureMinSig, 1)
-		toAggregate[0] = new(packets.SignatureMinSig).Uncompress(pk.Signature)
-
-		if !agg.Aggregate(toAggregate, false) {
-			log.Println("ERROR: Aggregate signature failed")
-		}
-		s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock] = sig
-		s.multiAcks[publish.TopicName][uncompressedPubKey].PublicKeys[publish.Clock] = pks
-		s.multiAcks[publish.TopicName][uncompressedPubKey].AggSignature[publish.Clock] = agg
-		// log.Println("New PK:", cl.Properties.PublicKey.Compress())
-		// aggtest := new(packets.AggregateSignatureMinSig)
-		// _ = aggtest.Aggregate(s.multiAcks[publish.TopicName][uncompressedPubKey].Signatures[publish.Clock], false)
-		// log.Println("AggPK after puback:", aggtest.ToAffine().Compress())
-
-	}
-
+	// free the inflight slot right away - TODO make an asynchronous aggregator worker
 	if ok := cl.State.Inflight.Delete(pk.PacketID); ok { // [MQTT-4.3.2-5]
 		cl.State.Inflight.IncreaseSendQuota()
 		atomic.AddInt64(&s.Info.Inflight, -1)
 		s.hooks.OnQosComplete(cl, pk)
 	}
+	if !pk.Chk {
+		return nil
+	}
+	data := append(publish.Payload, encodeUint16(publish.Clock)...)
+
+	isValid := new(packets.SignatureMinSig).VerifyCompressed(
+		pk.Signature,
+		false,
+		cl.Properties.PublicKey.Compress(),
+		false,
+		data,
+		[]byte(DST))
+	// log.Println("Puback signature is ", isValid)
+	if !isValid {
+		log.Println("ERROR: Puback signature is invalid")
+		return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
+	}
+
+	uncompressedPubKey := *new(packets.PublicKeyMinSig).Uncompress(publish.PublicKey)
+	// Ensure the MultiAcksData map is initialized for this topic and public key
+
+	// LOCK before accessing multiAcks
+	s.multiAcksLock.Lock()
+	defer s.multiAcksLock.Unlock()
+
+	topicMap, ok := s.multiAcks[publish.TopicName]
+	if !ok {
+		topicMap = make(map[packets.PublicKeyMinSig]MultiAcksData)
+		s.multiAcks[publish.TopicName] = topicMap
+	}
+
+	m, exists := topicMap[uncompressedPubKey]
+	if !exists {
+		m = MultiAcksData{
+			AggSignature: make(map[uint16]*packets.AggregateSignatureMinSig),
+			Signatures:   make(map[uint16][]*packets.SignatureMinSig),
+			PublicKeys:   make(map[uint16][]*packets.PublicKeyMinSig),
+		}
+		topicMap[uncompressedPubKey] = m
+	}
+
+	sig := m.Signatures[publish.Clock]
+	pks := m.PublicKeys[publish.Clock]
+	agg := m.AggSignature[publish.Clock]
+	if agg == nil {
+		agg = new(packets.AggregateSignatureMinSig)
+	}
+
+	sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
+	pks = append(pks, &cl.Properties.PublicKey)
+	toAggregate := []*packets.SignatureMinSig{
+		new(packets.SignatureMinSig).Uncompress(pk.Signature),
+	}
+
+	if !agg.Aggregate(toAggregate, false) {
+		log.Println("ERROR: Aggregate signature failed")
+	}
+	m.Signatures[publish.Clock] = sig
+	m.PublicKeys[publish.Clock] = pks
+	m.AggSignature[publish.Clock] = agg
+
+	topicMap[uncompressedPubKey] = m
 
 	return nil
 }
