@@ -417,6 +417,15 @@ func Benchmark_ClientSubscribeExistingTopics(b *testing.B) {
 				}
 				defer tracetest.StopMemLog(memFile)
 
+				if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+					b.Fatalf("trace start: %v", err)
+				}
+				defer clientrace.Stop("cli" + traceFile)
+				if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+					b.Fatalf("StartMemLog: %v", err)
+				}
+				defer clientrace.StopMemLog("cli" + memFile)
+
 				// Pre-warm: N already subscribed clients on the same topic
 				preSubs := spawnPreSubscribers(b, broker, []string{topic}, preN, useChk)
 				defer disconnectAll(preSubs)
@@ -491,17 +500,17 @@ func Benchmark_ProveMembership(b *testing.B) {
 	server := StartMQTTServer()
 	time.Sleep(200 * time.Millisecond)
 
-	// preSubscribers := []int{15, 15, 63, 127, 256}
-	preSubscribers := []int{}
-	// nTopicsMax := []int{1, 5, 10, 20, 50, 100}
-	nTopicsMax := []int{100}
+	preSubscribers := []int{1, 15, 63, 127, 256}
+	// preSubscribers := []int{}
+	nTopicsMax := []int{1, 5, 10, 20} //, 50, 100}
+	// nTopicsMax := []int{}
 	broker := brokerAddress
 	topic := "topic"
 	useChk := true
 	for _, nSubs := range preSubscribers {
 		nTopics := 1
 		name := fmt.Sprintf("%d_%d", nSubs, nTopics)
-
+		time.Sleep(1 * time.Second)
 		b.Run(name, func(b *testing.B) {
 			// Tracing per sub-benchmark
 			traceFile := fmt.Sprintf("membership_chk_%s.bin", name)
@@ -775,12 +784,12 @@ func Benchmark_MultiAck(b *testing.B) {
 	server := StartMQTTServer()
 	time.Sleep(200 * time.Millisecond)
 	//sets the number of subscribers to the same topic acknowledging
-	// preSubscribers := []int{15, 63, 127, 255}
-	preSubscribers := []int{}
+	preSubscribers := []int{15, 63, 127, 255}
+	// preSubscribers := []int{}
 	//sets the number of publishers publishing on the same topic simultaneously
 	// prePublishers := []int{0, 15, 63, 127, 256}
 	//sets the number of topics to which each publisher is publishing
-	nTopicsMax := []int{5, 10}
+	nTopicsMax := []int{1, 3, 5, 7, 10}
 	// nTopicsMax := []int{}
 	broker := brokerAddress
 	topic := "topic"
@@ -790,6 +799,7 @@ func Benchmark_MultiAck(b *testing.B) {
 		nTopics := 1
 		name := fmt.Sprintf("%d_%d_%d", nSubs, nPubs, nTopics)
 		size := 1000 //payload size in bytes
+		time.Sleep(1 * time.Second)
 		b.Run(name, func(b *testing.B) {
 			// Tracing per sub-benchmark
 			traceFile := fmt.Sprintf("multiack_chk_%s.bin", name)
@@ -1175,4 +1185,41 @@ func Benchmark_MerkleTree(b *testing.B) {
 		})
 	}
 
+}
+
+func Benchmark_AggregatePublicKeys(b *testing.B) {
+	nkeys := []int{16, 64, 256, 1024, 4096}
+	msg := []byte("Benchmark message for BLS public key aggregation")
+	dst := []byte("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_")
+	for _, n := range nkeys {
+		b.Run(fmt.Sprintf("aggregate_%d_keys", n), func(b *testing.B) {
+			pks := make([]*blst.P2Affine, 0, n)
+			sigs := make([]*blst.P1Affine, 0, n)
+			for i := 0; i < n; i++ {
+				var ikm [32]byte
+				_, _ = cryptorand.Read(ikm[:])
+				sk := blst.KeyGen(ikm[:])
+				pk := new(blst.P2Affine).From(sk)
+				sig := new(blst.P1Affine).Sign(sk, msg, dst)
+				pks = append(pks, pk)
+				sigs = append(sigs, sig)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.StopTimer()
+			for i := 0; i < b.N; i++ {
+				agg := new(blst.P2Aggregate)
+				_ = agg.Aggregate(pks, false)
+				_ = agg.ToAffine()
+				b.StartTimer()
+				aggSig := new(blst.P1Aggregate)
+				if !aggSig.Aggregate(sigs, false) {
+					b.Fatal("aggregation failed")
+				}
+				_ = aggSig.ToAffine()
+				// Measure only aggregation time
+				b.StopTimer()
+			}
+		})
+	}
 }

@@ -1350,13 +1350,14 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 		return nil
 	}
 	data := append(publish.Payload, encodeUint16(publish.Clock)...)
-
+	// toVerify := sha256.Sum256(data)
+	toVerify := data
 	isValid := new(packets.SignatureMinSig).VerifyCompressed(
 		pk.Signature,
 		false,
 		cl.Properties.PublicKey.Compress(),
 		false,
-		data,
+		toVerify[:],
 		[]byte(DST))
 	// log.Println("Puback signature is ", isValid)
 	if !isValid {

@@ -36,15 +36,3 @@ func SignPayload(secret *blst.SecretKey, payload []byte) []byte {
 	sig := new(SignatureMinSig).Sign(secret, payload, dstMinSig)
 	return sig.Compress()
 }
-
-// VerifyPayloadSignature verifies the BLS signature of a payload.
-func VerifyPayloadSignature(pk []byte, payload []byte, signature []byte) bool {
-	var dstMinSig = []byte("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_")
-	sig := new(SignatureMinSig)
-	// if err := sig.Uncompress(signature); err != nil {
-	// 	log.Printf("Error decompressing signature: %v", err)
-	// 	return false
-	// }
-	// return sig.Verify(true, public, true, payload, []byte(blsDomain))
-	return sig.VerifyCompressed(signature, true, pk, true, payload, dstMinSig)
-}

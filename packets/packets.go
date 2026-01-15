@@ -875,7 +875,9 @@ func (pk *Packet) PublishValidate(topicAliasMaximum uint16) Code {
 	if pk.Chk && !pk.SkipValidation {
 		tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishSigValidationStarted, pk.Origin, uint64(pk.PacketID))
 		data := append(append(pk.Payload, pk.PublicKey...), encodeUint16(pk.Clock)...)
-		if !new(SignatureMinSig).VerifyCompressed(pk.Signature, true, pk.PublicKey, true, data, []byte(DST)) {
+		// toVerify := sha256.Sum256(data)
+		toVerify := data
+		if !new(SignatureMinSig).VerifyCompressed(pk.Signature, true, pk.PublicKey, true, toVerify[:], []byte(DST)) {
 			return ErrSignatureInvalid //PubSubChk
 		}
 		tracetest.Mark(time.Now().UnixNano(), tracetest.BrokerPublishSigValidationDone, pk.Origin, uint64(pk.PacketID))
