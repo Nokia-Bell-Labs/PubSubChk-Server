@@ -394,6 +394,13 @@ func Benchmark_ClientSubscribeExistingTopics(b *testing.B) {
 	topic := "topic"
 	chk := ""
 
+	// Get run ID from environment variable
+	runID := os.Getenv("RUN_ID")
+	if runID == "" {
+		runID = "1"
+	}
+	baseFolder := fmt.Sprintf("subscribe%s/", runID)
+
 	for _, preN := range preCounts {
 		for _, useChk := range useChkVals {
 			if useChk {
@@ -405,26 +412,30 @@ func Benchmark_ClientSubscribeExistingTopics(b *testing.B) {
 			name := fmt.Sprintf("%s%d", chk, preN)
 
 			b.Run(name, func(b *testing.B) {
+				// Create directory if it doesn't exist
+				if err := os.MkdirAll(baseFolder, 0755); err != nil {
+					b.Fatalf("failed to create directory: %v", err)
+				}
+
 				// Tracing per sub-benchmark
 				traceFile := fmt.Sprintf("subscribe_%s.bin", name)
 				memFile := fmt.Sprintf("subscribe_mem_%s.bin", name)
-				if err := tracetest.StartFile(traceFile, 1<<20); err != nil {
+				if err := tracetest.StartFile(baseFolder+traceFile, 1<<20); err != nil {
 					b.Fatalf("trace start: %v", err)
 				}
-				defer tracetest.Stop(traceFile)
-				if err := tracetest.StartMemLog(memFile, 50*time.Millisecond); err != nil {
+				defer tracetest.Stop(baseFolder + traceFile)
+				if err := tracetest.StartMemLog(baseFolder+memFile, 50*time.Millisecond); err != nil {
 					b.Fatalf("StartMemLog: %v", err)
 				}
-				defer tracetest.StopMemLog(memFile)
-
-				if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+				defer tracetest.StopMemLog(baseFolder + memFile)
+				if err := clientrace.StartFile(baseFolder+"cli"+traceFile, 1<<20); err != nil {
 					b.Fatalf("trace start: %v", err)
 				}
-				defer clientrace.Stop("cli" + traceFile)
-				if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+				defer clientrace.Stop(baseFolder + "cli" + traceFile)
+				if err := clientrace.StartMemLog(baseFolder+"cli"+memFile, 50*time.Millisecond); err != nil {
 					b.Fatalf("StartMemLog: %v", err)
 				}
-				defer clientrace.StopMemLog("cli" + memFile)
+				defer clientrace.StopMemLog(baseFolder + "cli" + memFile)
 
 				// Pre-warm: N already subscribed clients on the same topic
 				preSubs := spawnPreSubscribers(b, broker, []string{topic}, preN, useChk)
@@ -507,30 +518,42 @@ func Benchmark_ProveMembership(b *testing.B) {
 	broker := brokerAddress
 	topic := "topic"
 	useChk := true
+
+	// Get run ID from environment variable
+	runID := os.Getenv("RUN_ID")
+	if runID == "" {
+		runID = "1"
+	}
+	baseFolder := fmt.Sprintf("membership%s/", runID)
+
 	for _, nSubs := range preSubscribers {
 		nTopics := 1
 		name := fmt.Sprintf("%d_%d", nSubs, nTopics)
 		time.Sleep(1 * time.Second)
 		b.Run(name, func(b *testing.B) {
 			// Tracing per sub-benchmark
+			// Create directory if it doesn't exist
+			if err := os.MkdirAll(baseFolder, 0755); err != nil {
+				b.Fatalf("failed to create directory: %v", err)
+			}
 			traceFile := fmt.Sprintf("membership_chk_%s.bin", name)
 			memFile := fmt.Sprintf("membership_mem_chk_%s.bin", name)
-			if err := tracetest.StartFile(traceFile, 1<<20); err != nil {
+			if err := tracetest.StartFile(baseFolder+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(traceFile)
-			if err := tracetest.StartMemLog(memFile, 50*time.Millisecond); err != nil {
+			defer tracetest.Stop(baseFolder + traceFile)
+			if err := tracetest.StartMemLog(baseFolder+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(memFile)
-			if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+			defer tracetest.StopMemLog(baseFolder + memFile)
+			if err := clientrace.StartFile(baseFolder+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer clientrace.Stop("cli" + traceFile)
-			if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+			defer clientrace.Stop(baseFolder + "cli" + traceFile)
+			if err := clientrace.StartMemLog(baseFolder+"cli"+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer clientrace.StopMemLog("cli" + memFile)
+			defer clientrace.StopMemLog(baseFolder + "cli" + memFile)
 
 			// Pre-warm: N already subscribed clients on the same topic
 			preSubs := spawnPreSubscribers(b, broker, []string{topic}, nSubs, useChk)
@@ -610,25 +633,30 @@ func Benchmark_ProveMembership(b *testing.B) {
 		name := fmt.Sprintf("%d_%d", nSubs, nTopics)
 
 		b.Run(name, func(b *testing.B) {
+			path := "membership/"
+			// Create directory if it doesn't exist
+			if err := os.MkdirAll(path, 0755); err != nil {
+				b.Fatalf("failed to create directory: %v", err)
+			}
 			// Tracing per sub-benchmark
 			traceFile := fmt.Sprintf("membership_chk_%s.bin", name)
 			memFile := fmt.Sprintf("membership_mem_chk_%s.bin", name)
-			if err := tracetest.StartFile(traceFile, 1<<20); err != nil {
+			if err := tracetest.StartFile(path+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(traceFile)
-			if err := tracetest.StartMemLog(memFile, 50*time.Millisecond); err != nil {
+			defer tracetest.Stop(path+traceFile)
+			if err := tracetest.StartMemLog(path+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(memFile)
-			if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+			defer tracetest.StopMemLog(path+memFile)
+			if err := clientrace.StartFile(path+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer clientrace.Stop("cli" + traceFile)
-			if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+			defer clientrace.Stop(path + "cli" + traceFile)
+			if err := clientrace.StartMemLog(path+"cli"+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer clientrace.StopMemLog("cli" + memFile)
+			defer clientrace.StopMemLog(path + "cli" + memFile)
 
 			// Pre-warm: N already subscribed clients on the same topic
 			topics := make([]string, 0, nTopics)
@@ -794,6 +822,14 @@ func Benchmark_MultiAck(b *testing.B) {
 	broker := brokerAddress
 	topic := "topic"
 	useChk := true
+
+	// Get run ID from environment variable
+	runID := os.Getenv("RUN_ID")
+	if runID == "" {
+		runID = "1"
+	}
+	baseFolder := fmt.Sprintf("multiack%s/", runID)
+
 	for _, nSubs := range preSubscribers {
 		nPubs := 1
 		nTopics := 1
@@ -801,25 +837,30 @@ func Benchmark_MultiAck(b *testing.B) {
 		size := 1000 //payload size in bytes
 		time.Sleep(1 * time.Second)
 		b.Run(name, func(b *testing.B) {
+			// Create directory if it doesn't exist
+			if err := os.MkdirAll(baseFolder, 0755); err != nil {
+				b.Fatalf("failed to create directory: %v", err)
+			}
+
 			// Tracing per sub-benchmark
 			traceFile := fmt.Sprintf("multiack_chk_%s.bin", name)
 			memFile := fmt.Sprintf("multiack_mem_chk_%s.bin", name)
-			if err := tracetest.StartFile(traceFile, 1<<20); err != nil {
+			if err := tracetest.StartFile(baseFolder+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(traceFile)
-			if err := tracetest.StartMemLog(memFile, 50*time.Millisecond); err != nil {
+			defer tracetest.Stop(baseFolder + traceFile)
+			if err := tracetest.StartMemLog(baseFolder+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(memFile)
-			if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+			defer tracetest.StopMemLog(baseFolder + memFile)
+			if err := clientrace.StartFile(baseFolder+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer clientrace.Stop("cli" + traceFile)
-			if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+			defer clientrace.Stop(baseFolder + "cli" + traceFile)
+			if err := clientrace.StartMemLog(baseFolder+"cli"+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer clientrace.StopMemLog("cli" + memFile)
+			defer clientrace.StopMemLog(baseFolder + "cli" + memFile)
 
 			// Pre-warm: N already subscribed clients on the same topic
 			preSubs := spawnPreSubscribers(b, broker, []string{topic}, nSubs, useChk)
@@ -926,25 +967,29 @@ func Benchmark_MultiAck(b *testing.B) {
 		name := fmt.Sprintf("%d_%d_%d", nSubs, nPubs, nTopics)
 
 		b.Run(name, func(b *testing.B) {
+			// Create directory if it doesn't exist
+			if err := os.MkdirAll(baseFolder, 0755); err != nil {
+				b.Fatalf("failed to create directory: %v", err)
+			}
 			// Tracing per sub-benchmark
 			traceFile := fmt.Sprintf("multiack_chk_%s.bin", name)
 			memFile := fmt.Sprintf("multiack_mem_chk_%s.bin", name)
-			if err := tracetest.StartFile(traceFile, 1<<20); err != nil {
+			if err := tracetest.StartFile(baseFolder+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(traceFile)
-			if err := tracetest.StartMemLog(memFile, 50*time.Millisecond); err != nil {
+			defer tracetest.Stop(baseFolder+traceFile)
+			if err := tracetest.StartMemLog(baseFolder+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(memFile)
-			if err := clientrace.StartFile("cli"+traceFile, 1<<20); err != nil {
+			defer tracetest.StopMemLog(baseFolder+memFile)
+			if err := clientrace.StartFile(baseFolder+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer clientrace.Stop("cli" + traceFile)
-			if err := clientrace.StartMemLog("cli"+memFile, 50*time.Millisecond); err != nil {
+			defer clientrace.Stop(baseFolder + "cli" + traceFile)
+			if err := clientrace.StartMemLog(baseFolder+"cli"+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer clientrace.StopMemLog("cli" + memFile)
+			defer clientrace.StopMemLog(baseFolder + "cli" + memFile)
 
 			// Pre-warm: N already subscribed clients on the same topic
 			topics := make([]string, 0, nTopics)
