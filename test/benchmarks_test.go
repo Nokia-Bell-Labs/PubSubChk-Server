@@ -511,7 +511,7 @@ func Benchmark_ProveMembership(b *testing.B) {
 	server := StartMQTTServer()
 	time.Sleep(200 * time.Millisecond)
 
-	preSubscribers := []int{1, 15, 63, 127, 256}
+	preSubscribers := []int{1, 15, 31, 63, 127, 255}
 	// preSubscribers := []int{}
 	nTopicsMax := []int{1, 5, 10, 20} //, 50, 100}
 	// nTopicsMax := []int{}
@@ -644,11 +644,11 @@ func Benchmark_ProveMembership(b *testing.B) {
 			if err := tracetest.StartFile(path+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(path+traceFile)
+			defer tracetest.Stop(path + traceFile)
 			if err := tracetest.StartMemLog(path+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(path+memFile)
+			defer tracetest.StopMemLog(path + memFile)
 			if err := clientrace.StartFile(path+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
@@ -812,7 +812,7 @@ func Benchmark_MultiAck(b *testing.B) {
 	server := StartMQTTServer()
 	time.Sleep(200 * time.Millisecond)
 	//sets the number of subscribers to the same topic acknowledging
-	preSubscribers := []int{15, 63, 127, 255}
+	preSubscribers := []int{1, 15, 31, 63, 127, 255}
 	// preSubscribers := []int{}
 	//sets the number of publishers publishing on the same topic simultaneously
 	// prePublishers := []int{0, 15, 63, 127, 256}
@@ -977,11 +977,11 @@ func Benchmark_MultiAck(b *testing.B) {
 			if err := tracetest.StartFile(baseFolder+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
-			defer tracetest.Stop(baseFolder+traceFile)
+			defer tracetest.Stop(baseFolder + traceFile)
 			if err := tracetest.StartMemLog(baseFolder+memFile, 50*time.Millisecond); err != nil {
 				b.Fatalf("StartMemLog: %v", err)
 			}
-			defer tracetest.StopMemLog(baseFolder+memFile)
+			defer tracetest.StopMemLog(baseFolder + memFile)
 			if err := clientrace.StartFile(baseFolder+"cli"+traceFile, 1<<20); err != nil {
 				b.Fatalf("trace start: %v", err)
 			}
