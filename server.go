@@ -76,6 +76,14 @@ type Capabilities struct {
 	TTPAddress                   string          `yaml:"ttp_address" json:"ttp_address"`                           //PubSubChk
 }
 
+// TTP Configuration
+// Modify these constants to point to your TTP server
+const (
+	DefaultTTPHost   = "localhost" // TTP server hostname or IP address
+	DefaultTTPPort   = "8443"      // TTP server port
+	DefaultTTPScheme = "http"      // Protocol scheme (http or https)
+)
+
 // NewDefaultServerCapabilities defines the default features and capabilities provided by the server.
 func NewDefaultServerCapabilities() *Capabilities {
 	return &Capabilities{
@@ -85,17 +93,17 @@ func NewDefaultServerCapabilities() *Capabilities {
 		MaximumSessionExpiryInterval: math.MaxUint32, // maximum number of seconds to keep disconnected sessions
 		MaximumPacketSize:            0,              // no maximum packet size
 		maximumPacketID:              math.MaxUint16,
-		ReceiveMaximum:               1024,                    // maximum number of concurrent qos messages per client
-		MaximumInflight:              1024 * 8,                // maximum number of qos > 0 messages can be stored
-		TopicAliasMaximum:            math.MaxUint16,          // maximum topic alias value
-		SharedSubAvailable:           1,                       // shared subscriptions are available
-		MinimumProtocolVersion:       3,                       // minimum supported mqtt version (3.0.0)
-		MaximumQos:                   2,                       // maximum qos value available to clients
-		RetainAvailable:              1,                       // retain messages is available
-		WildcardSubAvailable:         1,                       // wildcard subscriptions are available
-		SubIDAvailable:               1,                       // subscription identifiers are available
-		SkipSigValidation:            false,                   //PubSubChk
-		TTPAddress:                   "http://localhost:8443", //PubSubChk
+		ReceiveMaximum:               1024,                                                             // maximum number of concurrent qos messages per client
+		MaximumInflight:              1024 * 8,                                                         // maximum number of qos > 0 messages can be stored
+		TopicAliasMaximum:            math.MaxUint16,                                                   // maximum topic alias value
+		SharedSubAvailable:           1,                                                                // shared subscriptions are available
+		MinimumProtocolVersion:       3,                                                                // minimum supported mqtt version (3.0.0)
+		MaximumQos:                   2,                                                                // maximum qos value available to clients
+		RetainAvailable:              1,                                                                // retain messages is available
+		WildcardSubAvailable:         1,                                                                // wildcard subscriptions are available
+		SubIDAvailable:               1,                                                                // subscription identifiers are available
+		SkipSigValidation:            false,                                                            //PubSubChk
+		TTPAddress:                   DefaultTTPScheme + "://" + DefaultTTPHost + ":" + DefaultTTPPort, //PubSubChk
 	}
 }
 

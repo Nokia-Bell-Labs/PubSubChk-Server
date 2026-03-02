@@ -13,3 +13,5 @@ hooks:
     allow_all: true
 options:
   inline_client: true
+  capabilities:
+    ttp_address: "http://localhost:8443"  # TTP server address (modify as needed)

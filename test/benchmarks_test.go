@@ -34,8 +34,16 @@ import (
 	packets "github.com/eclipse/paho.mqtt.golang/packets"
 )
 
+// TTP (Trusted Third Party) Configuration
+// Modify these constants to point to your TTP server
+const (
+	TTPHost   = "localhost" // TTP server hostname or IP address
+	TTPPort   = "8443"      // TTP server port
+	TTPScheme = "http"      // Protocol scheme (http or https)
+)
+
 var brokerAddress = "tcp://localhost:1883"
-var TTPAddress = "http://localhost:8443"
+var TTPAddress = TTPScheme + "://" + TTPHost + ":" + TTPPort
 
 func StartMQTTServer() *mqtt.Server {
 	server := mqtt.New(&mqtt.Options{
