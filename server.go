@@ -1357,20 +1357,25 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 	if !pk.Chk {
 		return nil
 	}
-	data := append(publish.Payload, encodeUint16(publish.Clock)...)
-	// toVerify := sha256.Sum256(data)
-	toVerify := data
-	isValid := new(packets.SignatureMinSig).VerifyCompressed(
-		pk.Signature,
-		false,
-		cl.Properties.PublicKey.Compress(),
-		false,
-		toVerify[:],
-		[]byte(DST))
-	// log.Println("Puback signature is ", isValid)
-	if !isValid {
-		log.Println("ERROR: Puback signature is invalid")
-		return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
+
+	// Verify signature only if not in SkipSigValidation mode
+	if !s.Options.Capabilities.SkipSigValidation {
+		data := append(publish.Payload, encodeUint16(publish.Clock)...)
+		// toVerify := sha256.Sum256(data)
+
+		toVerify := data
+		isValid := new(packets.SignatureMinSig).VerifyCompressed(
+			pk.Signature,
+			false,
+			cl.Properties.PublicKey.Compress(),
+			false,
+			toVerify[:],
+			[]byte(DST))
+		// log.Println("Puback signature is ", isValid)
+		if !isValid {
+			log.Println("ERROR: Puback signature is invalid")
+			return s.DisconnectClient(cl, packets.Err3SignatureInvalid) // PubSubChk
+		}
 	}
 
 	uncompressedPubKey := *new(packets.PublicKeyMinSig).Uncompress(publish.PublicKey)
@@ -1402,15 +1407,17 @@ func (s *Server) processPuback(cl *Client, pk packets.Packet) error {
 	if agg == nil {
 		agg = new(packets.AggregateSignatureMinSig)
 	}
-
-	sig = append(sig, new(packets.SignatureMinSig).Uncompress(pk.Signature))
+	tmp := new(packets.SignatureMinSig).Uncompress(pk.Signature)
+	sig = append(sig, tmp)
 	pks = append(pks, &cl.Properties.PublicKey)
-	toAggregate := []*packets.SignatureMinSig{
-		new(packets.SignatureMinSig).Uncompress(pk.Signature),
-	}
+	if !s.Options.Capabilities.SkipSigValidation {
+		toAggregate := []*packets.SignatureMinSig{
+			tmp,
+		}
 
-	if !agg.Aggregate(toAggregate, false) {
-		log.Println("ERROR: Aggregate signature failed")
+		if !agg.Aggregate(toAggregate, false) {
+			log.Println("ERROR: Aggregate signature failed")
+		}
 	}
 	m.Signatures[publish.Clock] = sig
 	m.PublicKeys[publish.Clock] = pks
